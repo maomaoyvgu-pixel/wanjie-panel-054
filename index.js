@@ -2270,13 +2270,13 @@
                 --wh-brown-mid: #A28168;
                 --wh-edge: #FFF8F0;
                 --wh-edge-brown: #C9AE94;
-                /* 不随主题变的暖色胶囊（气泡／徽章／槽底），取自 0.3.5 原始配色 */
-                --wh-chip-bg: #F5E4C2;
-                --wh-chip-bg-deep: #EFD9AE;
-                --wh-chip-bd: #D8C3A4;
-                --wh-chip-slot: #EEDCB4;
-                --wh-chip-gold-bg: #FFD98A;
-                --wh-chip-gold-bd: #C08A3E;
+                /* 不随主题变的暖色胶囊（气泡／徽章／槽底），色值按实际截图校准 */
+                --wh-chip-bg: #E8D6C6;
+                --wh-chip-bg-deep: #DCC9B8;
+                --wh-chip-bd: #D8C2AE;
+                --wh-chip-slot: #E4CFBD;
+                --wh-chip-gold-bg: #E8D6C6;
+                --wh-chip-gold-bd: #D8C2AE;
                 --wh-chip-gold-hi: #FFE299;
                 --wh-chip-gold-lo: #E5A952;
                 --wh-chip-warn-bg: #FBEBC4;
@@ -2479,8 +2479,8 @@
               .st-wh-av-pop { width: 100%; max-width: 330px; background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 6px; padding: 11px; box-shadow: 0 8px 26px rgba(0,0,0,.35); }
               .st-wh-av-title { font-size: 12px; color: var(--wh-ink); font-weight: bold; margin-bottom: 8px; }
               .st-wh-av-grid { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; max-height: 150px; overflow-y: auto; }
-              .st-wh-av-emoji { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--wh-surface); border: 1px solid var(--wh-fill); border-radius: 4px; cursor: pointer; padding: 0; font-family: inherit; }
-              .st-wh-av-emoji:active { background: var(--wh-fill); }
+              .st-wh-av-emoji { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--wh-surface); border: 1px solid var(--wh-chip-bd); border-radius: 4px; cursor: pointer; padding: 0; font-family: inherit; }
+              .st-wh-av-emoji:active { background: var(--wh-chip-bg); }
               .st-wh-av-row { display: flex; gap: 6px; margin-top: 6px; }
               .st-wh-av-row .st-wh-input { flex: 1 1 auto; min-width: 0; }
               #st-wh-pixel-toast {
@@ -2559,7 +2559,7 @@
               .st-wh-close-btn { background: var(--wh-red); border: 2px solid var(--wh-ink); box-shadow: inset 0 2px 0 var(--wh-pink-bg); color: #FFF; width: 26px; height: 26px; border-radius: 4px; font-weight: bold; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
               .st-wh-close-btn:hover { background: var(--wh-pink); }
 
-              .st-wh-body { display: flex; flex: 1; overflow: hidden; background: var(--wh-shell); margin: 4px; border: 1px solid var(--wh-fill); box-shadow: inset 0 1px 0 #FFFFFF, inset 0 0 14px rgba(150,120,110,.05); border-radius: 4px; }
+              .st-wh-body { display: flex; flex: 1; overflow: hidden; background: var(--wh-shell); margin: 4px; border: 1px solid var(--wh-chip-bd); box-shadow: inset 0 1px 0 #FFFFFF, inset 0 0 14px rgba(150,120,110,.05); border-radius: 4px; }
 
               .st-wh-main-col { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
               .st-wh-content { background: linear-gradient(180deg,var(--wh-surface-top) 0%,var(--wh-surface-hi) 55%,var(--wh-surface) 100%); flex: 1; padding: 9px 14px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
@@ -2571,13 +2571,13 @@
               .st-wh-page-title { font-size: 17px; font-weight: bold; color: var(--wh-ink); position: relative; padding-left: 11px; letter-spacing: .3px; }
               .st-wh-page-title::before { content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
                 width: 4px; height: 15px; border-radius: 2px;
-                background: linear-gradient(180deg,var(--wh-border),var(--wh-text2)); box-shadow: inset 0 1px 0 var(--wh-fill); }
+                background: linear-gradient(180deg,var(--wh-border),var(--wh-text2)); box-shadow: inset 0 1px 0 var(--wh-chip-bd); }
 
               .st-wh-back-btn {
                 background: var(--wh-brown-mid); border: 2px solid var(--wh-ink); color: var(--wh-ink2);
                 padding: 4px 10px; font-size: 12px; font-weight: bold; border-radius: 4px; cursor: pointer; white-space: nowrap;
               }
-              .st-wh-back-btn:hover { background: var(--wh-fill); }
+              .st-wh-back-btn:hover { background: var(--wh-chip-bg); }
 
               .st-wh-profile-card {
                 background: linear-gradient(180deg,var(--wh-surface),var(--wh-surface)); border: 2px solid var(--wh-text);
@@ -2606,14 +2606,14 @@
               .st-wh-mode-tag{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;font-size:11px;line-height:1.7;background:var(--wh-chip-bg);color:var(--wh-text);border:1px solid var(--wh-chip-bd);vertical-align:middle;font-weight:400;letter-spacing:0;}
               .st-wh-profile-name{ font-size: 15px; font-weight: bold; color: var(--wh-ink2); overflow-wrap: anywhere; }
               .st-wh-avatar-picker {
-                background: var(--wh-fill); border: 2px solid var(--wh-text); border-radius: 4px;
+                background: var(--wh-chip-bg); border: 2px solid var(--wh-text); border-radius: 4px;
                 padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
               }
               .st-wh-avatar-picker .emoji-btn {
                 width: 34px; height: 34px; font-size: 18px; line-height: 1;
                 background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 4px; cursor: pointer;
               }
-              .st-wh-avatar-picker .emoji-btn:hover { background: var(--wh-fill); }
+              .st-wh-avatar-picker .emoji-btn:hover { background: var(--wh-chip-bg); }
               .st-wh-profile-info { flex: 1; font-size: 13px; line-height: 1.7; }
               .st-wh-ico { font-weight: 400; color: var(--wh-ink); }
 
@@ -2634,15 +2634,15 @@
               /* v0.3.0 局内论坛 */
               .st-wh-forum-tools { display: flex; gap: 6px; margin-bottom: 9px; flex-wrap: wrap; }
               .st-wh-forum-tools .st-wh-mini-btn, .st-wh-forum-post .st-wh-mini-btn {
-                background: linear-gradient(180deg,var(--wh-edge),var(--wh-fill)); border: 2px solid var(--wh-text2); color: var(--wh-ink); }
+                background: linear-gradient(180deg,var(--wh-edge),var(--wh-chip-bg)); border: 2px solid var(--wh-text2); color: var(--wh-ink); }
               .st-wh-forum-post { background: linear-gradient(180deg,var(--wh-surface),var(--wh-surface)); border: 2px solid var(--wh-text2); border-radius: 5px;
-                padding: 9px 10px; margin-bottom: 8px; box-shadow: inset 0 1px 0 var(--wh-edge), inset 0 0 0 1px var(--wh-fill), 0 2px 3px rgba(90,58,22,.08); }
+                padding: 9px 10px; margin-bottom: 8px; box-shadow: inset 0 1px 0 var(--wh-edge), inset 0 0 0 1px var(--wh-chip-bd), 0 2px 3px rgba(90,58,22,.08); }
               .st-wh-fp-head { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--wh-text-sub); }
               .st-wh-fp-tag { background: var(--wh-chip-bg); border: 1px solid var(--wh-chip-bd); border-radius: 7px; padding: 0 6px; color: var(--wh-text2); }
               .st-wh-fp-title { font-size: 13px; font-weight: bold; color: var(--wh-ink); margin: 4px 0 3px; }
               .st-wh-fp-body { font-size: 12px; color: var(--wh-ink); line-height: 1.55; white-space: pre-wrap; }
               .st-wh-fp-foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--wh-text-sub); }
-              .st-wh-fp-reply { font-size: 11.5px; color: var(--wh-text); background: var(--wh-surface); border-left: 2px solid var(--wh-fill);
+              .st-wh-fp-reply { font-size: 11.5px; color: var(--wh-text); background: var(--wh-surface); border-left: 2px solid var(--wh-chip-bd);
                 padding: 3px 7px; margin-top: 4px; border-radius: 0 3px 3px 0; line-height: 1.5; }
               .st-wh-fp-input { display: flex; gap: 5px; margin-top: 6px; }
               .st-wh-fp-input input { flex: 1; min-width: 0; font-size: 11.5px; padding: 4px 7px; font-family: inherit;
@@ -2697,13 +2697,13 @@
 
               /* 通关纪念册抽屉 */
               .st-wh-album-toggle {
-                background: var(--wh-fill); border: 2px solid var(--wh-text); color: var(--wh-ink);
+                background: var(--wh-chip-bg); border: 2px solid var(--wh-text); color: var(--wh-ink);
                 padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: bold;
                 cursor: pointer; vertical-align: middle;
               }
-              .st-wh-album-toggle:hover { background: var(--wh-fill); }
+              .st-wh-album-toggle:hover { background: var(--wh-chip-bg); }
               .st-wh-album-box {
-                background: var(--wh-fill); border: 2px solid var(--wh-text); border-radius: 6px;
+                background: var(--wh-chip-bg); border: 2px solid var(--wh-text); border-radius: 6px;
                 padding: 10px; margin-top: 6px; display: none; flex-direction: column; gap: 8px;
               }
               .st-wh-album-box.open { display: flex; }
@@ -2724,13 +2724,13 @@
               .st-wh-seal-grid { display: grid; grid-template-columns: 1fr; gap: 9px; }
               .st-wh-seal-card {
                 display: flex; gap: 10px; align-items: center;
-                background: linear-gradient(180deg,var(--wh-edge),var(--wh-fill)); border: 2px solid var(--wh-text); border-radius: 6px;
+                background: linear-gradient(180deg,var(--wh-edge),var(--wh-chip-bg)); border: 2px solid var(--wh-text); border-radius: 6px;
                 padding: 10px 11px; box-shadow: inset 0 0 0 1px var(--wh-border), 0 2px 0 var(--wh-ink);
               }
               .st-wh-seal {
                 flex: 0 0 auto; width: 52px; height: 52px; border-radius: 50%; border: 2.5px solid var(--wh-red-deep);
                 display: flex; flex-direction: column; align-items: center; justify-content: center;
-                transform: rotate(-7deg); background: radial-gradient(circle at 35% 30%, var(--wh-surface), var(--wh-fill));
+                transform: rotate(-7deg); background: radial-gradient(circle at 35% 30%, var(--wh-surface), var(--wh-chip-bg));
                 box-shadow: inset 0 0 0 3px var(--wh-surface), 0 1px 2px rgba(74,37,17,.25);
               }
               .st-wh-seal span { font-size: 23px; font-weight: bold; line-height: 1; color: var(--wh-red-deep); font-family: Georgia, serif; }
@@ -2752,9 +2752,9 @@
               .st-wh-rank-note { font-size: 10.5px; color: var(--wh-text-sub); margin-bottom: 6px; line-height: 1.5; }
               .st-wh-rank-row {
                 display: flex; align-items: center; gap: 7px; padding: 5px 7px; border-radius: 5px;
-                background: var(--wh-edge); border: 1px solid var(--wh-fill); margin-bottom: 4px;
+                background: var(--wh-edge); border: 1px solid var(--wh-chip-bd); margin-bottom: 4px;
               }
-              .st-wh-rank-row.me { background: var(--wh-fill); border-color: var(--wh-brown-mid); }
+              .st-wh-rank-row.me { background: var(--wh-chip-bg); border-color: var(--wh-brown-mid); }
               .st-wh-medal {
                 flex: 0 0 auto; width: 19px; height: 19px; border-radius: 50%; display: flex; align-items: center;
                 justify-content: center; font-size: 10.5px; font-weight: bold; color: #fff;
@@ -2771,12 +2771,12 @@
               /* ---- 帖子详情层 ---- */
               .st-wh-post-layer {
                 position: absolute; inset: 0; z-index: 40; display: none; flex-direction: column;
-                background: linear-gradient(180deg,var(--wh-surface),var(--wh-fill));
+                background: linear-gradient(180deg,var(--wh-surface),var(--wh-chip-bg));
               }
               .st-wh-post-layer.open { display: flex; }
               .st-wh-pd-head {
                 display: flex; align-items: center; gap: 8px; padding: 9px 11px;
-                background: linear-gradient(180deg,var(--wh-fill),var(--wh-fill)); border-bottom: 2px solid var(--wh-text-sub);
+                background: linear-gradient(180deg,var(--wh-chip-bg),var(--wh-chip-bg)); border-bottom: 2px solid var(--wh-text-sub);
               }
               .st-wh-pd-author { font-size: 11px; color: var(--wh-text2); }
               .st-wh-pd-scroll {
@@ -2785,7 +2785,7 @@
               }
               .st-wh-pd-loading {
                 display: flex; align-items: center; gap: 4px; padding: 8px 9px;
-                font-size: 11px; color: var(--wh-text-sub); background: var(--wh-surface); border: 1px dashed var(--wh-fill); border-radius: 5px;
+                font-size: 11px; color: var(--wh-text-sub); background: var(--wh-surface); border: 1px dashed var(--wh-chip-bd); border-radius: 5px;
               }
               .st-wh-pd-loading i {
                 width: 4px; height: 4px; border-radius: 50%; background: var(--wh-brown-mid);
@@ -2799,16 +2799,16 @@
               .st-wh-pd-meta { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-bottom: 9px; border-bottom: 2px dotted var(--wh-chip-bd); font-size: 11px; color: var(--wh-text-sub); }
               .st-wh-pd-like {
                 font-family: inherit; font-size: 11.5px; color: var(--wh-red-deep); background: var(--wh-surface);
-                border: 1px solid var(--wh-fill); border-radius: 999px; padding: 2px 10px; cursor: pointer;
+                border: 1px solid var(--wh-chip-bd); border-radius: 999px; padding: 2px 10px; cursor: pointer;
               }
               .st-wh-pd-sec { font-size: 11px; font-weight: bold; color: var(--wh-text2); margin: 11px 0 7px; letter-spacing: 1px; }
-              .st-wh-pd-cmt-row { background: var(--wh-edge); border: 1px solid var(--wh-fill); border-radius: 5px; padding: 7px 9px; margin-bottom: 6px; }
-              .st-wh-pd-cmt-row.mine { background: var(--wh-fill); border-color: var(--wh-brown-mid); }
+              .st-wh-pd-cmt-row { background: var(--wh-edge); border: 1px solid var(--wh-chip-bd); border-radius: 5px; padding: 7px 9px; margin-bottom: 6px; }
+              .st-wh-pd-cmt-row.mine { background: var(--wh-chip-bg); border-color: var(--wh-brown-mid); }
               .st-wh-pd-cmt-head { font-size: 10px; color: var(--wh-text-sub); margin-bottom: 2px; }
               .st-wh-pd-cmt-text { font-size: 12px; color: var(--wh-ink); line-height: 1.65; }
               .st-wh-pd-foot {
                 display: flex; gap: 7px; align-items: center; padding: 9px 10px;
-                background: var(--wh-fill); border-top: 2px solid var(--wh-text-sub);
+                background: var(--wh-chip-bg); border-top: 2px solid var(--wh-text-sub);
               }
               .st-wh-pd-foot input {
                 flex: 1; min-width: 0; font-family: inherit; font-size: 12px; padding: 7px 9px;
@@ -2833,7 +2833,7 @@
 
               .st-wh-hero-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
               .st-wh-hero-btn {
-                background: linear-gradient(180deg,var(--wh-edge) 0%,var(--wh-fill-lt) 100%);
+                background: linear-gradient(180deg,var(--wh-edge) 0%,var(--wh-chip-bg) 100%);
                 border: 2px solid var(--wh-border); box-shadow: inset 0 2px 0 #FFFFFF, 0 3px 0 var(--wh-border);
                 color: var(--wh-text); padding: 8px 10px; border-radius: 4px; font-size: 13px; font-weight: bold;
                 cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; transition: all .1s;
@@ -2848,7 +2848,7 @@
               /* 原作类型：4-4-3 十一格 */
               .st-wh-grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
               .st-wh-gbtn {
-                background: var(--wh-edge); border: 2px solid var(--wh-border); box-shadow: inset 0 -2px 0 var(--wh-fill), 0 2px 0 var(--wh-border);
+                background: var(--wh-edge); border: 2px solid var(--wh-border); box-shadow: inset 0 -2px 0 var(--wh-chip-bd), 0 2px 0 var(--wh-border);
                 color: var(--wh-text); padding: 4px 1px; font-size: 10.5px; line-height: 1.2; text-align: center;
                 cursor: pointer; border-radius: 4px; min-height: 42px;
                 display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
@@ -2860,11 +2860,11 @@
               .st-wh-grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 
               .st-wh-item-btn {
-                background: var(--wh-edge); border: 2px solid var(--wh-border); box-shadow: inset 0 -2px 0 var(--wh-fill), 0 2px 0 var(--wh-border);
+                background: var(--wh-edge); border: 2px solid var(--wh-border); box-shadow: inset 0 -2px 0 var(--wh-chip-bd), 0 2px 0 var(--wh-border);
                 color: var(--wh-text); padding: 8px 10px; font-size: 12px; text-align: left; cursor: pointer;
                 border-radius: 4px; transition: all .1s; display: flex; flex-direction: column; gap: 3px;
               }
-              .st-wh-item-btn:hover { background: var(--wh-fill); }
+              .st-wh-item-btn:hover { background: var(--wh-chip-bg); }
               .st-wh-item-btn.selected { background: var(--wh-accent-bg2); color: var(--wh-ink2); border-color: var(--wh-accent-deep); box-shadow: inset 0 2px 4px rgba(110,90,130,.18); }
               .st-wh-item-btn .tag { font-size: 10px; opacity: .8; }
 
@@ -2908,18 +2908,18 @@
                 display: flex; flex-direction: column; align-items: center; justify-content: center;
                 text-align: center; cursor: pointer; border-radius: 4px;
               }
-              .st-wh-bag-slot:hover { background: var(--wh-fill); }
+              .st-wh-bag-slot:hover { background: var(--wh-chip-bg); }
               .st-wh-bag-slot.selected { background: var(--wh-surface); border: 3px solid var(--wh-text2); }
-              .st-wh-bag-slot.limited { background: var(--wh-fill); }
+              .st-wh-bag-slot.limited { background: var(--wh-chip-bg); }
 
               .st-wh-lock {
-                background: var(--wh-fill); border: 2px dashed var(--wh-text2); border-radius: 4px;
+                background: var(--wh-chip-bg); border: 2px dashed var(--wh-text2); border-radius: 4px;
                 padding: 12px; text-align: center; font-size: 12px;
                 font-weight: bold; color: var(--wh-text); line-height: 1.7;
               }
               .st-wh-locked { opacity: .4; pointer-events: none; filter: grayscale(.55); }
 
-              .st-wh-settings-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; background: var(--wh-fill); border: 2px solid var(--wh-text); padding: 8px 12px; border-radius: 4px; font-size: 12px; }
+              .st-wh-settings-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; background: var(--wh-chip-bg); border: 2px solid var(--wh-text); padding: 8px 12px; border-radius: 4px; font-size: 12px; }
               .st-wh-switch-label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: bold; }
 
               .st-wh-form { display: flex; flex-direction: column; gap: 8px; }
@@ -2928,18 +2928,18 @@
               .st-wh-hint { font-size: 11px; color: var(--wh-text); line-height: 1.6; }
 
               .st-wh-api-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 4px; padding: 8px 10px; font-size: 12px; }
-              .st-wh-api-item.active { background: var(--wh-fill); border-color: var(--wh-text2); }
+              .st-wh-api-item.active { background: var(--wh-chip-bg); border-color: var(--wh-text2); }
 
               .st-wh-sys-card { background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 4px; padding: 12px; display: flex; gap: 12px; align-items: flex-start; font-size: 12px; }
-              .st-wh-sys-avatar { width: 56px; height: 56px; border-radius: 50%; background: var(--wh-ink); color: var(--wh-fill); display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: bold; flex-shrink: 0; padding: 0; border: 2px solid var(--wh-text); cursor: pointer; overflow: hidden; font-family: inherit; }
+              .st-wh-sys-avatar { width: 56px; height: 56px; border-radius: 50%; background: var(--wh-ink); color: var(--wh-chip-bg); display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: bold; flex-shrink: 0; padding: 0; border: 2px solid var(--wh-text); cursor: pointer; overflow: hidden; font-family: inherit; }
               .st-wh-sys-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-              .st-wh-sys-line { background: var(--wh-fill); border-left: 4px solid var(--wh-text); padding: 6px 10px; border-radius: 3px; font-style: italic; }
+              .st-wh-sys-line { background: var(--wh-chip-bg); border-left: 4px solid var(--wh-text); padding: 6px 10px; border-radius: 3px; font-style: italic; }
 
               .st-wh-lore-card { border-left-color: var(--wh-gold-deep); }
               .st-wh-lore-world { font-size: 12px; color: var(--wh-ink2); font-weight: normal; line-height: 1.75; margin-bottom: 6px; }
               .st-wh-cast-card { border-left-color: var(--wh-text-sub); }
               .st-wh-fold { border: 1px solid var(--wh-brown-mid); border-radius: 5px; background: var(--wh-surface); margin-bottom: 8px; overflow: hidden; }
-              .st-wh-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 8px 9px; background: var(--wh-fill); font-size: 12px; font-weight: bold; color: var(--wh-ink); }
+              .st-wh-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 8px 9px; background: var(--wh-chip-bg); font-size: 12px; font-weight: bold; color: var(--wh-ink); }
               .st-wh-fold > summary::-webkit-details-marker { display: none; }
               .st-wh-fold > summary::before { content: '▸'; font-size: 10px; color: var(--wh-text2); }
               .st-wh-fold[open] > summary::before { content: '▾'; }
@@ -3130,7 +3130,7 @@
                     <button type="button" id="st-wh-pending-clear" style="background:var(--wh-text-sub);" title="清空待同步">✕</button>
                   </div>
 
-                  <div class="st-wh-pending" id="st-wh-keyprop-prompt" style="display:none;flex-direction:column;align-items:flex-start;border-left-color:var(--wh-text2);background:var(--wh-fill);"></div>
+                  <div class="st-wh-pending" id="st-wh-keyprop-prompt" style="display:none;flex-direction:column;align-items:flex-start;border-left-color:var(--wh-text2);background:var(--wh-chip-bg);"></div>
 
                   <div class="st-wh-content">
                     <!-- 首页 -->
@@ -3319,7 +3319,7 @@
                       <div class="st-wh-sec-label">📦 背包（点击格子选中）</div>
                       <div class="st-wh-bag-grid" id="st-wh-bag-slots"></div>
 
-                      <div class="st-wh-card" style="background:var(--wh-fill);">
+                      <div class="st-wh-card" style="background:var(--wh-chip-bg);">
                         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                           <strong>✏️ 编辑选中格：</strong>
                           <input type="text" class="st-wh-input" id="st-wh-bag-edit-input" style="flex:1;min-width:140px;" placeholder="物品名x数量，或填 空置格" />
@@ -3417,13 +3417,13 @@
                         <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
                       </div>
 
-                      <div class="st-wh-card" style="background:var(--wh-fill);">
+                      <div class="st-wh-card" style="background:var(--wh-chip-bg);">
                         <div style="font-weight:bold;margin-bottom:6px;">🎨 面板外观</div>
                         <div class="st-wh-hint" style="text-align:left;margin:0 0 8px;">同一份面板，三种配色，随时换。</div>
                         <div class="st-wh-grid3" id="st-wh-theme-pick"></div>
                       </div>
 
-                      <div class="st-wh-card" style="background:var(--wh-fill);">
+                      <div class="st-wh-card" style="background:var(--wh-chip-bg);">
                         <div style="display:flex;align-items:center;gap:8px;">
                           <span style="font-weight:bold;flex:1;">规则体检</span>
                           <button type="button" class="st-wh-back-btn" id="st-wh-check-run">开始体检</button>
@@ -3438,7 +3438,7 @@
                       <details class="st-wh-fold" id="st-wh-api-form-fold">
                         <summary><span class="st-wh-fold-t" id="st-wh-api-form-title">➕ 新增配置</span><span class="st-wh-fold-v" id="st-wh-api-form-tip">点开填写</span></summary>
                         <div class="st-wh-fold-body">
-                      <div class="st-wh-card" style="background:var(--wh-fill);">
+                      <div class="st-wh-card" style="background:var(--wh-chip-bg);">
                         <div class="st-wh-form">
                           <div class="st-wh-form-row"><span class="st-wh-form-label">渠道名</span><input type="text" class="st-wh-input" id="st-wh-api-name" style="flex:1;" placeholder="例如：中转A" /></div>
                           <div class="st-wh-form-row"><span class="st-wh-form-label">API 地址</span><input type="text" class="st-wh-input" id="st-wh-api-base" style="flex:1;" placeholder="https://xxx/v1" /></div>
@@ -4192,7 +4192,7 @@
             if (worldsBox) {
               worldsBox.innerHTML = WORLDS_LIST.map(function (w) {
                 return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.world === w.name ? 'selected' : '') + '" data-world="' + esc(w.name) + '"><strong>' + w.icon + ' ' + esc(w.name) + '</strong><span class="tag">' + esc(w.tag) + '</span></button>';
-              }).join('') + '<button type="button" class="st-wh-item-btn" id="st-wh-compass-rand-btn" style="background:var(--wh-fill);border-color:var(--wh-text2);"><strong>🎲 随机副本 + 随机关系</strong><span class="tag">手气不错</span></button>';
+              }).join('') + '<button type="button" class="st-wh-item-btn" id="st-wh-compass-rand-btn" style="background:var(--wh-chip-bg);border-color:var(--wh-text2);"><strong>🎲 随机副本 + 随机关系</strong><span class="tag">手气不错</span></button>';
 
               worldsBox.querySelectorAll('.st-wh-item-btn[data-world]').forEach(function (btn) {
                 btn.onclick = function () {
@@ -4352,8 +4352,8 @@
                       (s.detail ? '<div style="margin-bottom:6px;font-size:11px;color:var(--wh-text2);line-height:1.5;">' + esc(s.detail) + '</div>' : '') +
                       (function () {
                         var chipColor = canClaim ? 'var(--wh-green-ink)' : (deadline ? 'var(--wh-red-dark)' : 'var(--wh-text2)');
-                        var chipBg = canClaim ? 'var(--wh-green-bg)' : (deadline ? 'var(--wh-pink-bg)' : 'var(--wh-fill)');
-                        var chipBd = canClaim ? 'var(--wh-green)' : (deadline ? 'var(--wh-pink-bg)' : 'var(--wh-fill)');
+                        var chipBg = canClaim ? 'var(--wh-green-bg)' : (deadline ? 'var(--wh-pink-bg)' : 'var(--wh-chip-bg)');
+                        var chipBd = canClaim ? 'var(--wh-green)' : (deadline ? 'var(--wh-pink-bg)' : 'var(--wh-chip-bg)');
                         return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">' +
                           '<span style="display:inline-block;padding:2px 9px;border-radius:11px;font-size:11px;line-height:1.5;letter-spacing:.5px;border:1px solid ' + chipBd + ';background:' + chipBg + ';color:' + chipColor + ';box-shadow:0 1px 0 rgba(0,0,0,.06) inset;">' + esc(st) + '</span>' +
                           '<span style="font-size:12px;color:var(--wh-text2);">奖励 ' + esc(s.reward || '—') + '</span>' +
@@ -5040,7 +5040,7 @@
               '<div class="st-wh-pd-sec">评论区</div>' +
               '<div class="st-wh-pd-cmts">' + cmts +
               (_replyBusy[post.id] ? '<div class="st-wh-pd-loading"><i></i><i></i><i></i> 有人正在敲键盘…</div>' : '') +
-              (_replyErr[post.id] ? '<div style="margin:10px 0 0;padding:8px 10px;border:1px dashed var(--wh-brown-mid);border-radius:6px;font-size:11.5px;line-height:1.55;color:var(--wh-text2);background:var(--wh-surface);">' + esc(_replyErr[post.id]) + '<button type="button" id="st-wh-pd-retry" style="margin-left:8px;padding:3px 9px;border:1px solid var(--wh-text-sub);border-radius:4px;background:var(--wh-fill);color:var(--wh-text);font-size:11px;">再试一次</button></div>' : '') +
+              (_replyErr[post.id] ? '<div style="margin:10px 0 0;padding:8px 10px;border:1px dashed var(--wh-brown-mid);border-radius:6px;font-size:11.5px;line-height:1.55;color:var(--wh-text2);background:var(--wh-surface);">' + esc(_replyErr[post.id]) + '<button type="button" id="st-wh-pd-retry" style="margin-left:8px;padding:3px 9px;border:1px solid var(--wh-text-sub);border-radius:4px;background:var(--wh-chip-bg);color:var(--wh-text);font-size:11px;">再试一次</button></div>' : '') +
               '</div>' +
               '</div>' +
               '<div class="st-wh-pd-foot">' +

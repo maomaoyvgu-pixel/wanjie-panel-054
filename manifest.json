@@ -3,7 +3,7 @@
   "loading_order": 100,
   "requires": [],
   "optional": [],
-  "js": "index.js?ver=0.5.4a",
+  "js": "index.js?ver=0.5.4d",
   "css": "style.css?ver=0.5.4",
   "author": "你",
   "version": "0.5.4",
