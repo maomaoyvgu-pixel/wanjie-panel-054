@@ -1,0 +1,6043 @@
+/* ============================================================
+ * 万界快穿系统面板 v0.5.4 —— SillyTavern 扩展版
+ * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
+ * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
+ * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
+ * ============================================================ */
+(function () {
+  'use strict';
+  function boot() {
+    try {
+      (function () {
+        (function () {
+          // ============================================================
+          // 0. 幂等初始化：先清掉上一次注入的 DOM / 样式 / 监听
+          // ============================================================
+          function getHostWindow() {
+            try {
+              if (window.parent && window.parent.document && window.parent.document.querySelector('#send_textarea')) {
+                return window.parent;
+              }
+              if (window.top && window.top.document && window.top.document.querySelector('#send_textarea')) {
+                return window.top;
+              }
+            } catch (e) {}
+            return window;
+          }
+
+          const hostWin = getHostWindow();
+          const hostDoc = hostWin.document;
+          const VER = '0.5.4';
+          const STORAGE_KEY = 'st_wh_stardew_panel_v3';
+          const LEGACY_KEY = 'st_wh_stardew_panel_v2';
+
+          // 单例锁：脚本版与扩展版同时装时，只让先起来的那个干活，避免两套逻辑互抢 DOM/事件
+          try {
+            if (hostWin.__whPanelAlive && hostDoc.getElementById('st-wh-float-ball')) {
+              console.warn('[万界快穿面板] 已有一个实例在运行，本次跳过。要切换版本请先卸载另一个。');
+              return;
+            }
+            hostWin.__whPanelAlive = true;
+          } catch (e) {}
+
+          // 清理上一轮遗留
+          try {
+            if (hostWin.__stWhChoiceTimer) { clearInterval(hostWin.__stWhChoiceTimer); hostWin.__stWhChoiceTimer = null; }
+            if (window.__stWhChoiceTimer) { clearInterval(window.__stWhChoiceTimer); window.__stWhChoiceTimer = null; }
+            ['st-wh-modal-wrap', 'st-wh-float-ball', 'st-wh-pixel-toast', 'st-wh-mask-layer', 'st-wh-choice-bar', 'st-wh-av-layer'].forEach(function (id) {
+              const old = hostDoc.getElementById(id);
+              if (old && old.parentNode) old.parentNode.removeChild(old);
+            });
+            const oldStyle = hostDoc.getElementById('st-wh-stardew-styles');
+            if (oldStyle && oldStyle.parentNode) oldStyle.parentNode.removeChild(oldStyle);
+            if (hostWin.__whPanelCleanup) {
+              try { hostWin.__whPanelCleanup(); } catch (e) {}
+              hostWin.__whPanelCleanup = null;
+            }
+          } catch (e) {}
+
+          // 统一登记 document 级监听，便于回收
+          const docListeners = [];
+          function onDoc(type, fn, opts) {
+            hostDoc.addEventListener(type, fn, opts);
+            docListeners.push([type, fn, opts]);
+          }
+          hostWin.__whPanelCleanup = function () {
+            docListeners.forEach(function (item) {
+              try { hostDoc.removeEventListener(item[0], item[1], item[2]); } catch (e) {}
+            });
+            docListeners.length = 0;
+          };
+
+          // ============================================================
+          // 1. 默认状态
+          // ============================================================
+          function defaultPlayer() {
+            return {
+              avatar: '🧭',
+              status: '原主世界·待机中',
+              world: '暂未进入副本',
+              mode: '模式A·双人同穿',
+              relation: '原世界既定关系',
+              coins: '800',
+              scene: '原世界',
+              npcs: '无',
+              userMask: '（原世界身份）',
+              charMask: '（原世界身份）',
+              mainQuestTitle: '暂无主线',
+              mainQuestDesc: '开启副本后由系统 001 下发',
+              mainQuestProgress: '0',
+              mainQuestReward: '0/100',
+              desire: '未明',
+              hp: '100',
+              sp: '100',
+              cond: '正常',
+              date: '',
+              subs: [],
+              pool: [],
+              sale: [],
+              bag: [
+                '新手礼包x1', '体力胶囊x1', '空置格', '空置格',
+                '空置格', '空置格', '空置格', '空置格',
+                '空置格', '空置格', '空置格', '空置格'
+              ],
+              lore: null,
+              sys: { code: '001', persona: '毒舌', score: '', violation: '无' },
+              cleared: [],
+              npcList: [],
+              inst: false,
+              _lastWorld: '',
+              mainQuestRewarded: false,
+              limitedItems: [],
+              round: 0,
+              qseq: 0
+            };
+          }
+
+          const DEFAULT_STATE = {
+            ui: {
+              showNativeBtn: true,
+              showFloatBall: true,
+              chatOnly: true,
+              ballPos: { top: '32%', right: '0px', left: 'auto' },
+              scanActionOnRefresh: true,
+              albumOpen: false,
+              navSeen: false,
+              theme: 'purple'
+            },
+            player: defaultPlayer(),
+            avatars: {},
+            flags: { bound: false },
+            pending: [],
+            choices: [],
+            sync: { lastIdx: -1, fails: 0, failFrom: -1, lastOkAt: 0, busy: false },
+            forum: { posts: [], buzz: 0 },
+            api: { configs: [], activeId: '' }
+          };
+
+          const WORLDS_LIST = [
+            { id: 'w01', icon: '🎞️', name: '十里洋场·民国风云', tag: '民国乱世' },
+            { id: 'w02', icon: '📻', name: '岁月如歌·复古年代', tag: '七八十年代' },
+            { id: 'w03', icon: '🌃', name: '维港夜色·九十年代港风', tag: '九十年代港城' },
+            { id: 'w04', icon: '🏯', name: '凤阙龙章·古风权谋', tag: '朝堂权谋' },
+            { id: 'w05', icon: '⚔️', name: '问道长生·东方修仙', tag: '修真界' },
+            { id: 'w06', icon: '🍶', name: '快意恩仇·江湖武侠', tag: '武林侠客' },
+            { id: 'w07', icon: '🌾', name: '桃源牧歌·悠闲种田', tag: '田园牧歌' },
+            { id: 'w08', icon: '🚲', name: '盛夏蝉鸣·青春校园', tag: '青春校园' },
+            { id: 'w09', icon: '🍸', name: '霓虹节拍·现代都市', tag: '都市精英' },
+            { id: 'w10', icon: '🥂', name: '豪门夜宴·狗血恩怨', tag: '抓马豪门' },
+            { id: 'w19', icon: '🔍', name: '雾港重案·刑侦悬疑', tag: '刑侦悬疑' },
+            { id: 'w20', icon: '🎮', name: '峡谷之争·电竞职业', tag: '电竞职业' },
+            { id: 'w11', icon: '🧟', name: '丧尸危机·末世求生', tag: '绝境求生' },
+            { id: 'w12', icon: '🐾', name: '精神图景·哨兵向导', tag: '精神结合' },
+            { id: 'w13', icon: '🦾', name: '霓虹义体·赛博朋克', tag: '赛博未来' },
+            { id: 'w14', icon: '🚀', name: '信息素狂潮·星际ABO', tag: '帝国星海' },
+            { id: 'w15', icon: '🐉', name: '剑与魔法·西方奇幻', tag: '剑与魔法' },
+            { id: 'w16', icon: '🦇', name: '暗夜古堡·哥特血族', tag: '暗夜血族' },
+            { id: 'w17', icon: '🚪', name: '猩红回廊·无限流副本', tag: '无限闯关' },
+            { id: 'w18', icon: '👁️', name: '迷雾旧日·规则怪谈', tag: '理智排雷' },
+            { id: 'w21', icon: '🐺', name: '兽世·万兽之原', tag: '兽人部落' }
+          ];
+
+          const MODES_LIST = [
+            { id: 'mA', name: '模式A·双人同穿', desc: '双方保留原世界完整记忆，各自披马甲，可分开行动再汇合' },
+            { id: 'mB', name: '模式B·单人清醒', desc: '你保留记忆，对方是本世界的本土个体' },
+            { id: 'mC', name: '模式C·双双洗牌', desc: '暂时封印旧记忆，沉浸式本土体验，特定节点解封' }
+          ];
+
+          const RELATIONS_LIST = [
+            { id: 'r1', icon: '⚔️', name: '针锋相对的宿敌死对头' },
+            { id: 'r2', icon: '💍', name: '各怀鬼胎的契约伴侣' },
+            { id: 'r3', icon: '🎭', name: '狼狈为奸的同谋共犯' },
+            { id: 'r4', icon: '💔', name: '久别重逢的破镜前任' },
+            { id: 'r5', icon: '🗝️', name: '危险迷人的陌生人' }
+          ];
+
+          const PLACEMENTS_LIST = [
+            { id: 'p1', icon: '🩸', name: '最大反派' },
+            { id: 'p2', icon: '🛡️', name: '主角阵营' },
+            { id: 'p3', icon: '🌙', name: '原男主的白月光' },
+            { id: 'p4', icon: '✨', name: '原女主的白月光' },
+            { id: 'p5', icon: '🥊', name: '挨打的炮灰配角' },
+            { id: 'p6', icon: '👤', name: '路人背景板' }
+          ];
+
+          // 原作类型：这个副本的原世界本身是哪种文（取向 + 尺度），不是玩家自己的感情走向
+          const GENRES_LIST = [
+            { id: 'g1', icon: '🌾', name: '女无' },
+            { id: 'g2', icon: '🗡️', name: '男无' },
+            { id: 'g3', icon: '💗', name: '言情' },
+            { id: 'g4', icon: '🌶️', name: 'po文' },
+            { id: 'g5', icon: '👑', name: '女主后宫' },
+            { id: 'g6', icon: '🤴', name: '男主后宫' },
+            { id: 'g7', icon: '🌈', name: '耽美' },
+            { id: 'g8', icon: '🌸', name: '海棠' },
+            { id: 'g9', icon: '🌷', name: '百合' },
+            { id: 'g10', icon: '🫂', name: '群像' },
+            { id: 'g11', icon: '📖', name: '同人' },
+            { id: 'g12', icon: '✏️', name: '自定义' }
+          ];
+
+          // 面板外观：只换一组 CSS 变量，不动结构
+          const THEME_LIST = [
+            { id: 'purple', name: '紫', desc: '烟紫·默认' },
+            { id: 'blue', name: '蓝', desc: '雾蓝·清冷' },
+            { id: 'classic', name: '原版', desc: '米金·木牌' }
+          ];
+
+          const PERSONAS = [
+            { id: 'p1', name: '高冷', line: '> 【主线已发布。去做。】' },
+            { id: 'p2', name: '腹黑', line: '> 【哦？你确定要接这个？也行，反正出事的是你。】' },
+            { id: 'p3', name: '软萌', line: '> 【诶诶诶！这个委托看着好危险的样子，真的要接吗？】' },
+            { id: 'p4', name: '毒舌', line: '> 【连门都找不着还想破案？先问问路吧，大侦探。】' }
+          ];
+
+          const SYSTEM_SHOP = [
+            { id: 's1', icon: '⏳', name: '记忆唤醒怀表', price: '500', keyProp: true, desc: '模式B或C下使用，令对方浮现原世界或其他副本的记忆，可选持续一晚或永久融合。', cmd: '花费500星币购买并对对方使用【记忆唤醒怀表】！' },
+            { id: 's2', icon: '💓', name: '跨界感官共鸣符', price: '400', keyProp: true, desc: '24小时内，双方在百米内可感知彼此的心跳、疼痛与强烈情绪波动。', cmd: '花费400星币购买并激活【跨界感官共鸣符】！' },
+            { id: 's3', icon: '🎁', name: '跨界补给盲盒', price: '120', box: true, desc: '付120星币拆一只。可能开出30～888星币，也可能开出体力胶囊。头奖888。', cmd: '' },
+            { id: 's4', icon: '📡', name: '人脉雷达', price: '250', unlock: 'gps', desc: '永久接通人脉雷达：解锁关系、状态、所在地、动向四栏。没接之前这几栏一直是「未解锁」。', cmd: '' }
+          ];
+
+          // ============================================================
+          // 2. 状态读写
+          // ============================================================
+          function readJSON(key) {
+            try {
+              const raw = hostWin.localStorage.getItem(key);
+              return raw ? JSON.parse(raw) : null;
+            } catch (e) { return null; }
+          }
+
+          function chatScope() {
+            try {
+              const ctx = getSTContext();
+              if (ctx) {
+                const id = ctx.chatId || ctx.chat_id || (ctx.chatMetadata && ctx.chatMetadata.chat_id) || '';
+                if (id) return String(id);
+                const ch = ctx.chat;
+                if (Array.isArray(ch) && ch.length) {
+                  // 不再用消息条数做档位：条数每发一条就变，会把老存档读成空档
+                  const first = String((ch[0] && (ch[0].mes || ch[0].message)) || '').slice(0, 40).replace(/\s+/g, '_');
+                  const nm = ctx.name2 || ctx.characterName || 'x';
+                  return 'chat-' + nm + '-' + first;
+                }
+                const nm = ctx.name2 || ctx.characterName || '';
+                if (nm) return 'char-' + nm;
+              }
+            } catch (e) {}
+            try {
+              const el = hostDoc.getElementById('chat');
+              if (el) {
+                // 兜底：只在拿不到酒馆上下文时用。一旦定下就不再改，否则每发一条消息就换一个档位键，面板会看起来"随机清空"。
+                if (!chatScope._fallback) chatScope._fallback = 'dom-' + (el.children.length || 0);
+                return chatScope._fallback;
+              }
+            } catch (e) {}
+            return '';
+          }
+
+          function chatKey(scope) { return STORAGE_KEY + '@' + (scope || 'nochat'); }
+          const GLOBAL_KEY = STORAGE_KEY + '@global';
+
+          function loadState(scope) {
+            let out = JSON.parse(JSON.stringify(DEFAULT_STATE));
+            out._scope = String(scope || '');
+            let g = readJSON(GLOBAL_KEY) || readJSON(STORAGE_KEY) || readJSON(LEGACY_KEY);
+            if (g) {
+              out.ui = Object.assign({}, out.ui, g.ui || {});
+              const gapi = g.api || g.apiConfigs;
+              if (gapi && Array.isArray(gapi.configs)) out.api = gapi;
+              const gav = g.avatar || (g.player && g.player.avatar);
+              if (gav) out.player.avatar = gav;
+              if (out.ui.ballPos && out.ui.ballPos.right === '24px' && out.ui.ballPos.top === '180px') {
+                out.ui.ballPos = JSON.parse(JSON.stringify(DEFAULT_STATE.ui.ballPos));
+              }
+              if (out.ui.ballPos && out.ui.ballPos.right === '4px') out.ui.ballPos.right = '0px';
+            }
+            // 权威来源只有一处：localStorage 里按 chatId 分开的那把键。
+            // chatMetadata 是同一个聊天文件里的备份，但它跟着"当前上下文"走，
+            // 切档的瞬间可能还是上一档的对象——所以只在本地键缺失时兜底用，且必须档位对得上，
+            // 对不上就当作不是这个档的，一个字都不读。
+            let localData = out._scope ? readJSON(chatKey(out._scope)) : null;
+            if (!localData) {
+              try {
+                const ctx = getSTContext();
+                const meta = ctx && ctx.chatMetadata && ctx.chatMetadata.worldhop_panel;
+                if (meta && typeof meta === 'object') {
+                  if (meta.scope && out._scope && String(meta.scope) !== String(out._scope)) {
+                    console.warn('[万界快穿面板] 聊天文件里的备份属于另一个档（' + meta.scope + ' ≠ ' + out._scope + '），已忽略，不读');
+                  } else if (!meta.scope) {
+                    console.warn('[万界快穿面板] 聊天文件里的备份没有档位标记（老版本写的），已忽略，不读');
+                  } else {
+                    localData = meta;
+                  }
+                }
+              } catch (e) {}
+            }
+            out._loadedFromStorage = !!localData;
+            if (localData) {
+              const p = localData;
+              const pl = p.player || {};
+              out.player = Object.assign(out.player, pl);
+              if (g && (g.avatar || (g.player && g.player.avatar))) {
+                out.player.avatar = g.avatar || g.player.avatar;
+              }
+              if (!Array.isArray(out.player.subs)) out.player.subs = [];
+              if (!Array.isArray(out.player.pool)) out.player.pool = [];
+              if (!Array.isArray(out.player.sale)) out.player.sale = [];
+              if (!Array.isArray(out.player.cleared)) out.player.cleared = [];
+              if (!out.player.sys) out.player.sys = { code: '001', persona: '毒舌' };
+              if (p.api && Array.isArray(p.api.configs) && !(out.api && Array.isArray(out.api.configs) && out.api.configs.length)) {
+                out.api = p.api;
+              }
+              if (p.flags) out.flags = Object.assign({ bound: false }, p.flags);
+              if (p.avatars && typeof p.avatars === 'object') out.avatars = Object.assign({}, p.avatars);
+              if (Array.isArray(p.pending)) out.pending = p.pending.slice(0, 24);
+              if (p.forum && typeof p.forum === 'object') out.forum = Object.assign({ posts: [], buzz: 0 }, p.forum);
+              if (Array.isArray(p.roster) && p.roster.length) out.roster = p.roster;
+              if (Array.isArray(p.choices)) out.choices = p.choices.slice(0, 3);
+              if (p.sync && typeof p.sync === 'object') {
+                out.sync = Object.assign({ lastIdx: -1, fails: 0, failFrom: -1, lastOkAt: 0, busy: false }, p.sync);
+                out.sync.busy = false;
+              }
+              if (p.special && typeof p.special === 'object') out.special = Object.assign({}, p.special);
+            }
+            if (!out.avatars || typeof out.avatars !== 'object') out.avatars = {};
+            if (!out.flags || typeof out.flags !== 'object') out.flags = { bound: false };
+            // 老存档里的占位道具改名成真礼包
+            try {
+              if (out.player && Array.isArray(out.player.bag)) {
+                out.player.bag = out.player.bag.map(function (x) {
+                  return String(x || '').replace(/^新手欢迎贺卡.*$/, '新手礼包x1');
+                });
+              }
+            } catch (e) {}
+            return out;
+          }
+
+          let appState = loadState(chatScope());
+
+          function addPending(text, tag) {
+            if (!Array.isArray(appState.pending)) appState.pending = [];
+            appState.pending.push({ tag: String(tag || ''), text: String(text) });
+            if (appState.pending.length > 24) appState.pending = appState.pending.slice(-24);
+          }
+
+          function pendText(x) {
+            if (x && typeof x === 'object') return String(x.text || '');
+            return String(x || '');
+          }
+
+          function removePendingByTag(tag) {
+            if (!tag || !Array.isArray(appState.pending)) return false;
+            const before = appState.pending.length;
+            appState.pending = appState.pending.filter(function (x) {
+              return !(x && typeof x === 'object' && x.tag === tag);
+            });
+            return appState.pending.length !== before;
+          }
+
+          function coinsNum(v) {
+            const raw = (v !== undefined && v !== null) ? v : (appState.player && appState.player.coins);
+            return Math.max(0, parseInt(String(raw || '0').replace(/[^0-9-]/g, ''), 10) || 0);
+          }
+
+          function flashCoins() {
+            const el = hostDoc.getElementById('st-wh-top-coins');
+            if (!el) return;
+            el.classList.remove('flash');
+            void el.offsetWidth;
+            el.classList.add('flash');
+            setTimeout(function () { el.classList.remove('flash'); }, 700);
+          }
+
+          // 判断是否为关键常驻道具或需要当场触发的道具
+          function isKeyPropItem(rawName) {
+            const clean = String(rawName || '').replace(/x\d+$/i, '').trim();
+            return /记忆唤醒怀表|跨界感官共鸣符/.test(clean);
+          }
+
+          function buyUnlock(item) {
+            if (!item || !item.unlock) return;
+            if (appState.flags && appState.flags[item.unlock]) { showToast('已经开通过了'); return; }
+            const cost = parseInt(String(item.price || '0').replace(/[^0-9]/g, ''), 10) || 0;
+            const have = coinsNum();
+            if (have < cost) { showToast('⚠️ 星币不够，还差 ' + (cost - have)); return; }
+            const p = appState.player;
+            p.coins = String(have - cost);
+            if (!appState.flags) appState.flags = {};
+            appState.flags[item.unlock] = true;
+            addPending('[开通道具]\n[名称]: ' + item.name + '\n[花费]: ' + cost + ' 星币\n[余额]: ' + p.coins + ' 星币\n[效果]: 人脉雷达全栏接通');
+            saveState();
+            renderAllViews();
+            flashCoins();
+            showToast('✅ ' + item.name + ' 已开通，雷达四栏全部接入');
+          }
+
+          // ============================================================
+          // 跨界补给盲盒
+          // ============================================================
+          var BLIND_BOX_COST = 120;
+          var BLIND_BOX_POOL = [
+            { w: 24, type: 'coin', amount: 30, name: '30 星币', icon: '🪙' },
+            { w: 22, type: 'coin', amount: 60, name: '60 星币', icon: '🪙' },
+            { w: 26, type: 'coin', amount: 120, name: '120 星币', icon: '💰' },
+            { w: 16, type: 'coin', amount: 200, name: '200 星币', icon: '💰' },
+            { w: 7, type: 'coin', amount: 388, name: '388 星币', icon: '💎' },
+            { w: 1, type: 'coin', amount: 888, name: '888 星币', icon: '👑' },
+            { w: 2, type: 'item', bagName: '体力胶囊x1', label: '体力胶囊 ×1', icon: '💊' },
+            { w: 2, type: 'item', bagName: '体力胶囊x2', label: '体力胶囊 ×2', icon: '💊' }
+          ];
+
+          function freeBagSlots() {
+            const bag = Array.isArray(appState.player.bag) ? appState.player.bag : [];
+            const out = [];
+            for (let i = 0; i < bag.length; i++) {
+              if (!bag[i] || bag[i] === '空置格') out.push(i);
+            }
+            return out;
+          }
+
+          function pickBlindBoxPrize() {
+            const total = BLIND_BOX_POOL.reduce(function (s, x) { return s + x.w; }, 0);
+            let r = Math.random() * total;
+            for (let i = 0; i < BLIND_BOX_POOL.length; i++) {
+              r -= BLIND_BOX_POOL[i].w;
+              if (r <= 0) return BLIND_BOX_POOL[i];
+            }
+            return BLIND_BOX_POOL[0];
+          }
+
+          function openBlindBox() {
+            if (appState._boxBusy) return;
+            const p = appState.player;
+            const have = coinsNum();
+            if (have < BLIND_BOX_COST) {
+              showToast('⚠️ 星币不够，还差 ' + (BLIND_BOX_COST - have));
+              return;
+            }
+            appState._boxBusy = true;
+            const prize = pickBlindBoxPrize();
+            const free = freeBagSlots();
+            const converted = (prize.type === 'item' && !free.length);
+            let gained = 0;
+            if (prize.type === 'coin') gained = prize.amount;
+            else if (converted) gained = 0;
+            p.coins = String(have - BLIND_BOX_COST + gained);
+            if (prize.type === 'item' && !converted) p.bag[free[0]] = prize.bagName;
+
+            let tick = 0;
+            const roll = setInterval(function () {
+              const tmp = BLIND_BOX_POOL[Math.floor(Math.random() * BLIND_BOX_POOL.length)];
+              showToast(tmp.icon + ' ' + (tmp.name || tmp.label) + ' …');
+              tick++;
+              if (tick < 6) return;
+              clearInterval(roll);
+              let msg = '';
+              if (prize.type === 'coin') {
+                msg = prize.icon + ' 拆出 ' + prize.name + '！';
+                addPending('[拆开盲盒]\n[花费]: ' + BLIND_BOX_COST + ' 星币\n[开得]: ' + prize.name + '\n[去向]: 直接生效\n[余额]: ' + p.coins + ' 星币');
+              } else if (converted) {
+                msg = '🎁 拆出' + prize.label + '，行囊满了没地方放，这次白拆';
+                addPending('[拆开盲盒]\n[花费]: ' + BLIND_BOX_COST + ' 星币\n[开得]: ' + prize.label + '\n[去向]: 行囊已满，没放进去\n[余额]: ' + p.coins + ' 星币');
+              } else {
+                msg = '🎁 拆出' + prize.label + '，已放入行囊第 ' + (free[0] + 1) + ' 格';
+                addPending('[拆开盲盒]\n[花费]: ' + BLIND_BOX_COST + ' 星币\n[开得]: ' + prize.label + '\n[去向]: 行囊第 ' + (free[0] + 1) + ' 格\n[余额]: ' + p.coins + ' 星币');
+              }
+              showToast(msg);
+              appState._boxBusy = false;
+              saveState();
+              renderAllViews();
+              flashCoins();
+            }, 135);
+          }
+
+          function buyLocal(name, price, fromSaleIdx, immediateUse) {
+            const p = appState.player;
+            const cost = parseInt(String(price || '0').replace(/[^0-9]/g, ''), 10) || 0;
+            const have = coinsNum();
+            if (cost > 0 && have < cost) { showToast('⚠️ 星币不够，还差 ' + (cost - have)); return; }
+            // 先找同名可叠加的格子（满包时也要先走这条路），再找空格
+            let slot = -1, stackAt = -1;
+            if (!immediateUse) {
+              for (let i = 0; i < p.bag.length; i++) {
+                const mt0 = String(p.bag[i] || '').match(/^(.*?)x(\d+)$/i);
+                if (mt0 && mt0[1] === name) { stackAt = i; break; }
+              }
+              for (let i = 0; i < p.bag.length; i++) {
+                if (!p.bag[i] || p.bag[i] === '空置格') { slot = i; break; }
+              }
+              if (stackAt < 0 && slot < 0) { showToast('⚠️ 行囊满了，先清一格'); return; }
+              if (stackAt >= 0) slot = stackAt;   // 叠加就用实际命中的那一格写文案
+            }
+            p.coins = String(have - cost);
+            if (fromSaleIdx >= 0 && fromSaleIdx < p.sale.length) p.sale.splice(fromSaleIdx, 1);
+
+            if (immediateUse) {
+              saveState();
+              renderAllViews();
+              flashCoins();
+              triggerKeyPropAction(name, cost, -1);
+              return;
+            }
+
+            if (stackAt >= 0) {
+              const mt = String(p.bag[stackAt] || '').match(/^(.*?)x(\d+)$/i);
+              p.bag[stackAt] = mt[1] + 'x' + (parseInt(mt[2], 10) + 1);
+              slot = stackAt;
+            } else {
+              p.bag[slot] = name + 'x1';
+            }
+            addPending('[购入道具]\n[名称]: ' + name + '\n[花费]: ' + cost + ' 星币\n[存放]: 行囊第 ' + (slot + 1) + ' 格\n[余额]: ' + p.coins + ' 星币');
+            saveState();
+            renderAllViews();
+            flashCoins();
+            showToast('✅ 已静默购入：' + name + '（将在下次聊天时自动同步给AI）');
+          }
+
+          // 触发关键道具或立即使用道具的AI当场演绎
+          function triggerKeyPropAction(rawName, boughtCost, bagSlotIdx, watchOption) {
+            const clean = String(rawName || '').replace(/x\d+$/i, '').trim();
+            const p = appState.player;
+            const costPrefix = boughtCost > 0
+              ? '[花费]: ' + boughtCost + ' 星币\n'
+              : (bagSlotIdx >= 0 ? '[来源]: 行囊第 ' + (bagSlotIdx + 1) + ' 格\n' : '');
+
+            if (/记忆唤醒怀表/.test(clean)) {
+              if (!watchOption) {
+                openWatchChoiceBar(clean, boughtCost, bagSlotIdx);
+                return;
+              }
+              const modeDesc = watchOption === 'forever'
+                ? '选择【永久融合记忆】，令对方彻底唤醒并融合原主世界或过往副本的全部记忆'
+                : '选择【维持一晚记忆】，令对方在今夜浮现原主世界或过往副本的记忆';
+              const cmd = '[使用道具]\n[名称]: 记忆唤醒怀表\n' + costPrefix + modeDesc + '\n[余额]: ' + p.coins + ' 星币\n[要演]: 怀表生效、对方记忆松动与浮现的反应';
+              sendAndTriggerAI(cmd, true);
+              return;
+            }
+
+            if (/跨界感官共鸣符/.test(clean)) {
+              const cmd = '[使用道具]\n[名称]: 跨界感官共鸣符\n' + costPrefix + '[效果]: 24 小时内，百米内可清晰感知彼此的心跳、疼痛与强烈情绪波动\n[余额]: ' + p.coins + ' 星币\n[要演]: 共鸣符激活后双方的感官连接反应';
+              sendAndTriggerAI(cmd, true);
+              return;
+            }
+
+            const normalCmd = '[使用道具]\n[名称]: ' + clean + '\n' + costPrefix + '\n[要演]: 这个道具在当前场景里用下去的效果与周围人的反应';
+            sendAndTriggerAI(normalCmd, true);
+          }
+
+          // 记忆唤醒怀表：面板内选择“维持一晚”还是“永久融合”
+          function openWatchChoiceBar(cleanName, boughtCost, bagSlotIdx) {
+            const box = hostDoc.getElementById('st-wh-keyprop-prompt');
+            if (!box) {
+              triggerKeyPropAction(cleanName, boughtCost, bagSlotIdx, 'night');
+              return;
+            }
+            box.style.display = 'flex';
+            box.innerHTML = '<div><strong>⏳ 记忆唤醒怀表已就绪：</strong>请选择唤醒记忆的持续方式（点击后直接发送并触发AI当场演绎）</div>' +
+              '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">' +
+              '<button type="button" class="st-wh-mini-btn" id="st-wh-watch-night">维持一晚（今夜浮现记忆）</button>' +
+              '<button type="button" class="st-wh-mini-btn" style="background:var(--wh-text2);border-color:var(--wh-ink);" id="st-wh-watch-forever">永久融合（彻底觉醒记忆）</button>' +
+              '<button type="button" class="st-wh-mini-btn gray" id="st-wh-watch-cancel">取消</button>' +
+              '</div>';
+            box.querySelector('#st-wh-watch-night').onclick = function () {
+              box.style.display = 'none';
+              if (bagSlotIdx >= 0) consumeBagSlot(bagSlotIdx);
+              triggerKeyPropAction(cleanName, boughtCost, bagSlotIdx, 'night');
+            };
+            box.querySelector('#st-wh-watch-forever').onclick = function () {
+              box.style.display = 'none';
+              if (bagSlotIdx >= 0) consumeBagSlot(bagSlotIdx);
+              triggerKeyPropAction(cleanName, boughtCost, bagSlotIdx, 'forever');
+            };
+            box.querySelector('#st-wh-watch-cancel').onclick = function () {
+              box.style.display = 'none';
+              // 从商城直接买的，钱已经扣了，取消就得退回来，别白扣
+              if (boughtCost > 0) {
+                const p = appState.player;
+                p.coins = String(coinsNum(p.coins) + boughtCost);
+                saveState();
+                renderAllViews();
+                if (typeof flashCoins === 'function') flashCoins();
+                showToast('↩ 已取消，退还 ' + boughtCost + ' 星币');
+              }
+            };
+          }
+
+          function decrBagSlotVal(raw) {
+            const s = String(raw || '').trim();
+            const m = s.match(/^(.*?)x(\d+)$/i);
+            if (m && parseInt(m[2], 10) > 1) return m[1] + 'x' + (parseInt(m[2], 10) - 1);
+            return '空置格';
+          }
+
+          function consumeBagSlot(idx) {
+            const p = appState.player;
+            if (idx >= 0 && idx < p.bag.length) {
+              p.bag[idx] = decrBagSlotVal(p.bag[idx]);
+              saveState();
+              renderAllViews();
+            }
+          }
+
+          function useBagItem(idx, immediateTrigger) {
+            const p = appState.player;
+            const item = p.bag[idx];
+            if (!item || item === '空置格') { showToast('这一格是空的'); return; }
+
+            // 新手礼包：点开直接到账，不挂同步、不进剧情
+            if (/新手礼包|新手欢迎贺卡/.test(item)) {
+              const gain = 52;
+              p.bag[idx] = decrBagSlotVal(item);
+              p.coins = String(coinsNum() + gain);
+              saveState();
+              renderAllViews();
+              flashCoins();
+              showToast('🎁 新手礼包已拆开：+' + gain + ' 星币');
+              return;
+            }
+
+            // 若是关键道具（如记忆唤醒怀表等）或玩家点击了“立即使用并触发剧情”
+            if (immediateTrigger || isKeyPropItem(item)) {
+              if (/记忆唤醒怀表/.test(item)) {
+                openWatchChoiceBar(item, 0, idx);
+                return;
+              }
+              p.bag[idx] = decrBagSlotVal(item);
+              saveState();
+              renderAllViews();
+              triggerKeyPropAction(item, 0, idx);
+              return;
+            }
+
+            // 静默消耗并挂载到后台
+            p.bag[idx] = decrBagSlotVal(item);
+            addPending('[使用道具]\n[名称]: ' + item + '\n[来源]: 行囊第 ' + (idx + 1) + ' 格\n[要演]: 这个道具用下去的效果与周围人的反应');
+            saveState();
+            renderAllViews();
+            showToast('✅ 已静默使用：' + item + '（将在下次聊天时自动同步给AI）');
+          }
+
+          // 只取文本，不清空
+          function buildPendingLine() {
+            const list = appState.pending || [];
+            if (!list.length) return '';
+            return '【面板同步】\n' + list.map(pendText).join('\n\n') +
+              '\n（以上是面板变动清单，不是剧情内容：不要在正文里复述这些方括号行，也不要输出任何数据块，只把事写进故事里）';
+          }
+
+          function clearPending() {
+            appState.pending = [];
+            saveState();
+            renderAllViews();
+          }
+
+          function syncPending(immediateSend) {
+            const list = appState.pending || [];
+            if (!list.length) { showToast('没有待同步的变动'); return; }
+            if (immediateSend) {
+              sendAndTriggerAI(buildPendingLine(), true, { noPending: true });
+              return;
+            }
+            // 只填不删：填进输入框才算交出去，填不进去就原样留着，别让用户一按 Esc 就永久丢
+            const line = buildPendingLine();
+            // 贴进输入框不算发出去。玩家可能删掉重打，这时清单还得留着；
+            // 真发出去了由回合钩子划掉（见 installRoundTick）。
+            fillChatInput(line, false);
+          }
+
+          function markBound() {
+            if (appState.flags && appState.flags.bound) return;
+            appState.flags = Object.assign({}, appState.flags, { bound: true });
+            saveState();
+            renderAllViews();
+          }
+
+          function saveState() {
+            // 作用域护栏：切了聊天却还在往旧档写，会把 A 档的星币/行囊写进 B 档
+            try {
+              const _sc = String(chatScope() || '');
+              if (_sc && appState._scope && _sc !== appState._scope) {
+                console.warn('[万界快穿面板] 聊天已切换（' + appState._scope + ' → ' + _sc + '），这次写入已放弃');
+                refreshScopeIfNeeded();
+                return;
+              }
+            } catch (e) {}
+            if (!appState._scope) appState._scope = String(chatScope() || '');
+            try {
+              hostWin.localStorage.setItem(GLOBAL_KEY, JSON.stringify({
+                ui: appState.ui,
+                api: appState.api,
+                avatar: (appState.player && appState.player.avatar) || ''
+              }));
+            } catch (e) {}
+            const payload = {
+              scope: String(appState._scope || ''),
+              player: appState.player,
+              flags: appState.flags,
+              avatars: appState.avatars || {},
+              pending: appState.pending || [],
+              forum: appState.forum || { posts: [], buzz: 0 },
+              roster: Array.isArray(appState.roster) ? appState.roster : undefined,
+              special: appState.special || {},
+              choices: Array.isArray(appState.choices) ? appState.choices : [],
+              sync: Object.assign({ lastIdx: -1, fails: 0, failFrom: -1, lastOkAt: 0 }, appState.sync || {}, { busy: false })
+            };
+            try {
+              if (appState._scope) {
+                hostWin.localStorage.setItem(chatKey(appState._scope), JSON.stringify(payload));
+              }
+            } catch (e) {
+              if (!appState._saveWarned) {
+                appState._saveWarned = true;
+                console.error('[万界快穿面板] 存档写入失败：', e);
+                try { showToast('⚠️ 存档写不进本地存储（可能空间满了），这次改动重开后会丢'); } catch (e2) {}
+              }
+            }
+            try {
+              const ctx = getSTContext();
+              if (ctx && typeof ctx.setChatMetadata === 'function') {
+                ctx.setChatMetadata('worldhop_panel', JSON.parse(JSON.stringify(payload)));
+                if (typeof ctx.saveMetadata === 'function') ctx.saveMetadata();
+              }
+            } catch (e) {}
+          }
+
+          // 只在「这个档从来没同步过」时把同步点推到最后一楼。
+          // 已有存档的档绝对不能调：那等于把没抽成的段落全跳过，失败积压的正文就永久丢了。
+          function initSyncCursor() {
+            const all = chatSegments();
+            const s = ensureSyncState();
+            s.lastIdx = all.length ? all[all.length - 1].idx : -1;
+            s.fails = 0;
+            s.failFrom = -1;
+            s.busy = false;
+            saveState();
+          }
+          // 判断「这个档是不是第一次装上」：lastIdx 还是初始 -1，且没有失败记录
+          function isFreshScope() {
+            const s = ensureSyncState();
+            return !appState._loadedFromStorage && (Number(s.lastIdx) < 0);
+          }
+          function resetSyncCursorIfFresh() {
+            if (!isFreshScope()) return false;
+            initSyncCursor();
+            return true;
+          }
+
+          function refreshScopeIfNeeded() {
+            const sc = String(chatScope() || '');
+            if (sc === appState._scope) return false;
+            appState = loadState(sc);
+            _clearedScanned = 0;
+            _lastNativeVisible = null;
+            // 只有全新档才定同步点；有存档的档一律保留原游标（失败积压要能被补回来）
+            try { resetSyncCursorIfFresh(); } catch (e) { console.warn('[万界快穿面板] 同步点初始化失败', e); }
+            return true;
+          }
+
+          function getSTContext() {
+            try {
+              if (hostWin.SillyTavern && typeof hostWin.SillyTavern.getContext === 'function') {
+                return hostWin.SillyTavern.getContext();
+              }
+            } catch (e) {}
+            return null;
+          }
+
+          function getNames() {
+            let user = '我';
+            let char = '对方';
+            try {
+              const ctx = getSTContext();
+              if (ctx) {
+                if (ctx.name1) user = ctx.name1;
+                if (ctx.name2) char = ctx.name2;
+              }
+              if (user === '我' && hostWin.name1) user = hostWin.name1;
+              if (char === '对方' && hostWin.name2) char = hostWin.name2;
+            } catch (e) {}
+            return { user: user, char: char };
+          }
+
+          // ============================================================
+          // 3. 从聊天原文解析面板数据
+          // ============================================================
+          function getMessages() {
+            const list = [];
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (th && typeof th.getChatMessages === 'function') {
+                const msgs = th.getChatMessages({ start: -30 });
+                if (Array.isArray(msgs)) {
+                  msgs.forEach(function (m) {
+                    const t = m.message || m.mes || '';
+                    if (t && !m.is_user) list.push(String(t));
+                  });
+                }
+              }
+            } catch (e) {}
+            if (!list.length) {
+              try {
+                const ctx = getSTContext();
+                if (ctx && Array.isArray(ctx.chat)) {
+                  ctx.chat.forEach(function (m) {
+                    if (m && !m.is_user && m.mes) list.push(String(m.mes));
+                  });
+                }
+              } catch (e) {}
+            }
+            if (!list.length) {
+              try {
+                hostDoc.querySelectorAll('#chat .mes').forEach(function (node) {
+                  const isUser = node.getAttribute('is_user') === 'true' ||
+                    (node.querySelector('.mes_block') && node.querySelector('.mes_block').classList.contains('user'));
+                  if (isUser) return;
+                  const txt = node.textContent || '';
+                  if (txt.trim()) list.push(txt);
+                });
+              } catch (e) {}
+            }
+            return list;
+          }
+
+          function lastPanelBlock(text) {
+            if (!text) return '';
+            let start = text.lastIndexOf('<wh_panel>');
+            if (start < 0) start = text.lastIndexOf('[WH_PANEL]');
+            if (start < 0) return '';
+            let end = text.indexOf('</wh_panel>', start);
+            if (end < 0) end = text.indexOf('[/WH_PANEL]', start);
+            if (end < 0) return text.slice(start);
+            return text.slice(start, end);
+          }
+
+          // 支线状态统一成四档，模型写出别的词也归到这里，免得交付按钮认不得
+          function normSubStatus(s) {
+            const t = String(s || '').trim();
+            if (!t) return '进行中';
+            if (/已完成|已交付|已领奖|已结算/.test(t)) return '已完成';
+            if (/可交付|待交付|可领奖|已达成/.test(t)) return '可交付';
+            if (/作废|过期|失效|放弃|失败|错过|超时/.test(t)) return '已过期';
+            return '进行中';
+          }
+
+          function parsePanelBlock(block) {
+            const data = { bag: null, subs: [], pool: [], sale: [], cleared: [], npcList: [] };
+            const lines = block.replace(/<\/*wh_panel>/g, '').replace(/\[\/*WH_PANEL\]/g, '').split('\n');
+            lines.forEach(function (raw) {
+              const line = raw.trim();
+              if (!line) return;
+              const parts = line.split('|');
+              const head = (parts[0] || '').trim().toUpperCase();
+              const val = parts.slice(1).map(function (s) { return (s || '').trim(); });
+              if (head === 'STATUS' || head === 'STATE') {
+                data.status = val[0]; data.world = val[1]; data.mode = val[2];
+                data.relation = val[3]; data.coins = val[4]; data.scene = val[5];
+              } else if (head === 'TIME') {
+                data.date = val[0];
+              } else if (head === 'VIT' || head === 'HP') {
+                data.hp = val[0]; data.sp = val[1]; data.cond = val[2];
+              } else if (head === 'IDENTITY' || head === 'IDENT') {
+                data.userMask = val[0]; data.charMask = val[1]; data.npcs = val[2];
+              } else if (head === 'DESIRE') {
+                data.desire = val[0];
+              } else if (head === 'MAIN_QUEST' || head === 'MAIN') {
+                // 原主世界待机中不该有主线：AI 硬编的主线在这里被挡掉
+                const _idle = /原主世界|待机/.test(String(data.status || '')) || /原主世界|待机/.test(String(data.world || ''));
+                if (_idle) {
+                  data.mainQuestTitle = '未开启';
+                  data.mainQuestDesc = '尚未载入副本世界';
+                  data.mainQuestProgress = '0';
+                  data.mainQuestReward = '0/100';
+                } else {
+                  data.mainQuestTitle = val[0] || '未开启';
+                  data.mainQuestDesc = val[2] || '';
+                  const _m = String(val[1] == null ? '' : val[1]).match(/-?\d+/);
+                  const _num = _m ? parseInt(_m[0], 10) : NaN;
+                  data.mainQuestProgress = isNaN(_num) ? '0' : String(Math.max(0, Math.min(100, _num)));
+                  data.mainQuestReward = data.mainQuestProgress + '/100';
+                }
+              } else if (head === 'SUB_QUEST_1' || head === 'SUB_QUEST_2') {
+                if (val[0] && val[0] !== '暂无支线委托' && val[1] !== '待刷新') {
+                  data.subs.push({ desc: val[0], status: val[1] || '进行中', reward: val[2] });
+                }
+              } else if (head === 'SUB') {
+                data.subsTouched = true;
+                if (val[0] && val[0] !== '无') data.subs.push({ desc: val[0], status: normSubStatus(val[1]), reward: val[2], due: val[3] || '' });
+              } else if (head === 'POOL') {
+                if (val[0] && val[0] !== '无') data.pool.push({ title: val[0], diff: val[1] || '寻常', reward: val[2], expire: val[3] || '本幕内有效' });
+              } else if (head === 'LIMIT' || head === 'SALE') {
+                if (val[0] && val[0] !== '无') data.sale.push({ name: val[0], price: val[1] || '', expire: val[2] || '', desc: val[3] || '' });
+              } else if (head === 'LORE') {
+                data.lore = { world: val[0] || '', fault: val[1] || '', end: val[2] || '' };
+              } else if (head === 'BAG') {
+                data.bag = val.slice(0, 12);
+                while (data.bag.length < 12) data.bag.push('空置格');
+              } else if (head === 'SYS') {
+                data.sys = { code: val[0] || '001', persona: val[1] || '毒舌', score: val[2] || '', violation: val[3] || '无' };
+              } else if (head === 'CAST' || head === 'NPC') {
+                if (val[0] && val[0] !== '无') {
+                  data.npcList.push({
+                    name: val[0],
+                    role: val[1] || '',
+                    state: val[2] || '在场',
+                    location: val[3] || '',
+                    note: val[4] || '',
+                    persona: val[5] || '',
+                    want: val[6] || '',
+                    attitude: val[7] || '',
+                    plan: val[8] || '',
+                    secret: val[9] || ''
+                  });
+                }
+              } else if (head === 'CLEAR') {
+                if (val[0] && val[0] !== '无') data.cleared.push({ world: val[0], rank: val[1] || '', note: val[2] || '', title: val[3] || '' });
+              }
+            });
+            return data;
+          }
+
+          function applyParsed(data) {
+            if (!data) return false;
+            const p = appState.player;
+            ['status', 'world', 'mode', 'relation', 'coins', 'scene', 'npcs',
+              'userMask', 'charMask', 'mainQuestTitle', 'mainQuestDesc', 'mainQuestReward', 'desire',
+              'hp', 'sp', 'cond', 'date'
+            ].forEach(function (k) {
+              if (data[k] !== undefined && data[k] !== '') p[k] = data[k];
+            });
+            // —— 气运进度：0~100，单轮最多动 ±3，AI 想跳档也跳不上去 ——
+            if (data.mainQuestProgress !== undefined && data.mainQuestProgress !== '') {
+              const _prevP = parseInt(p.mainQuestProgress, 10);
+              let _nextP = parseInt(data.mainQuestProgress, 10);
+              if (!isNaN(_nextP)) {
+                if (!isNaN(_prevP)) {
+                  if (_nextP - _prevP > 3) _nextP = _prevP + 3;
+                  if (_prevP - _nextP > 3) _nextP = _prevP - 3;
+                }
+                p.mainQuestProgress = String(Math.max(0, Math.min(100, _nextP)));
+                p.mainQuestReward = p.mainQuestProgress + '/100';
+              }
+            }
+            // —— 副本状态位：进/出/换副本都在这里翻转，注入与人物册跟着它走 ——
+            const _st = String(p.status || '').trim();
+            const _wd = String(p.world || '').trim();
+            const _prevWorld = String(p._lastWorld || '');
+            const _prevInst = p.inst === true;
+            const _backHome = /待机|主世界|结算完毕|已脱离/.test(_st) || !_wd || _wd === '暂未进入副本' || _wd === '原世界';
+            p.inst = !_backHome;
+            const _sameWorld = !_prevWorld || !_wd || _prevWorld === _wd ||
+              _prevWorld.slice(0, 6) === _wd.slice(0, 6);
+            if (p.inst && !_sameWorld) {
+              // 换副本：上个副本的支线、委托、限时货、人物册与世界概述都不能带过来
+              (Array.isArray(p.subs) ? p.subs : []).forEach(function (s) { if (s && s.tag) uninjectQuestRisk(s.tag); });
+              p.subs = [];
+              p.pool = [];
+              p.sale = [];
+              p.qseq = 0;
+              p.npcList = [];
+              p.lore = {};
+            }
+            p._lastWorld = _wd;
+            if (!p.inst && (_prevInst || _prevWorld)) {
+              // 结算回主世界：把上个副本的注入收回去，人物册与世界概述一并清空
+              (Array.isArray(p.subs) ? p.subs : []).forEach(function (s) { if (s && s.tag) uninjectQuestRisk(s.tag); });
+              if (Array.isArray(p.limitedItems) && p.limitedItems.length && Array.isArray(p.bag)) {
+                p.bag = p.bag.map(function (it) {
+                  const clean = String(it || '').replace(/x\d+$/i, '').trim();
+                  return p.limitedItems.indexOf(clean) >= 0 ? '空置格' : it;
+                });
+                p.limitedItems = [];
+              }
+              p.lore = {};
+              p.npcList = [];
+              p.subs = [];
+              p._lastWorld = '';
+            }
+            if (Array.isArray(data.subs) && data.subs.length) {
+              const oldList = Array.isArray(p.subs) ? p.subs : [];
+              const merged = data.subs.map(function (ns) {
+                const hit = oldList.filter(function (o) { return o && o.desc === ns.desc; })[0];
+                return hit ? Object.assign({}, hit, { status: ns.status || hit.status, due: ns.due || hit.due || '', stale: false }) : ns;
+              });
+              // 本轮没提到的旧支线：只标「本轮未更新」，不判死。真过期由模型按到期在 SUB 里改状态
+              oldList.forEach(function (o) {
+                if (!o || merged.some(function (m) { return m.desc === o.desc; })) return;
+                merged.push(Object.assign({}, o, { stale: true }));
+              });
+              p.subs = merged.slice(0, 6);
+            } else if (data.subsTouched) {
+              // 模型写了 SUB 行但填「无」：同样不判死，只标没更新，防止模型漏写就把玩家的支线做废
+              const oldList = Array.isArray(p.subs) ? p.subs : [];
+              p.subs = oldList.map(function (o) {
+                return o ? Object.assign({}, o, { stale: true }) : o;
+              });
+            }
+            // 委托池由脚本独占维护：模型输出里即使带了 POOL 行也不采纳，免得冲掉风险值与轮次
+            if (Array.isArray(data.sale)) p.sale = data.sale;
+            if (Array.isArray(data.bag) && data.bag.length === 12) p.bag = data.bag;
+            if (data.lore && data.lore.world && !(appState.flags && appState.flags.loreLocked)) p.lore = data.lore;
+            if (data.sys && data.sys.persona) p.sys = data.sys;
+            if (data.cleared && data.cleared.length) mergeCleared(data.cleared);
+            if (Array.isArray(data.npcList) && data.npcList.length) {
+              const oldN = Array.isArray(p.npcList) ? p.npcList : [];
+              const byName = {};
+              const order = [];
+              oldN.forEach(function (o) {
+                if (!o || !o.name) return;
+                byName[o.name] = o;
+                order.push(o.name);
+              });
+              data.npcList.forEach(function (n) {
+                if (!n || !n.name) return;
+                if (!byName[n.name]) order.push(n.name);
+                byName[n.name] = Object.assign({}, byName[n.name] || {}, n);
+              });
+              const list = order.map(function (k) { return byName[k]; }).filter(Boolean);
+              // 本轮没被提到的人，不删，只标一下，让他不至于凭空消失
+              const mentioned = {};
+              data.npcList.forEach(function (n) { if (n && n.name) mentioned[n.name] = 1; });
+              list.forEach(function (n) { n.stale = !mentioned[n.name]; });
+              // 不按状态词过滤：模型如果写了别的词，人也不能凭空消失，交给渲染端判在场/不在场
+              p.npcList = list.filter(function (n) { return n && n.name; }).slice(0, 8);
+            }
+            saveState();
+            syncLoreInjection();
+            return true;
+          }
+
+          function mergeCleared(list) {
+            if (!list || !list.length) return false;
+            const p = appState.player;
+            if (!Array.isArray(p.cleared)) p.cleared = [];
+            let changed = false;
+            list.forEach(function (item) {
+              const name = String((item && item.world) || '').trim();
+              if (!name || name === '暂未进入副本' || name === '原世界') return;
+              const rank = String((item.rank) || '').trim().toUpperCase().slice(0, 2);
+              const note = String((item.note) || '').trim();
+              const title = String((item.title) || '').trim();
+              const exist = p.cleared.filter(function (x) { return x.world === name; })[0];
+              if (exist) {
+                if ((rank && exist.rank !== rank) || (note && exist.note !== note) || (title && exist.title !== title)) {
+                  if (rank) exist.rank = rank;
+                  if (note) exist.note = note;
+                  if (title) exist.title = title;
+                  changed = true;
+                }
+              } else {
+                p.cleared.unshift({ world: name, rank: rank, note: note, title: title });
+                changed = true;
+              }
+            });
+            if (p.cleared.length > 30) p.cleared.length = 30;
+            return changed;
+          }
+
+          let _clearedScanned = 0;
+          function collectCleared(msgs) {
+            const out = [];
+            const re = /^[ \t]*CLEAR[ \t]*\|(.*)$/gim;
+            if (msgs.length < _clearedScanned) _clearedScanned = 0;
+            for (let i = _clearedScanned; i < msgs.length; i++) {
+              const text = String(msgs[i] || '');
+              if (text.indexOf('CLEAR') < 0) continue;
+              let m;
+              re.lastIndex = 0;
+              while ((m = re.exec(text)) !== null) {
+                const parts = m[1].split('|').map(function (s) { return (s || '').trim(); });
+                if (parts[0]) out.push({ world: parts[0], rank: parts[1], note: parts[2], title: parts[3] });
+              }
+            }
+            _clearedScanned = msgs.length;
+            return out;
+          }
+
+          // v0.5.0：正文里不再有数据块，这条「从正文抠面板」的老路径整体停用。
+          // 存档本身就是真相（chatMetadata + localStorage），不需要再从聊天里重算；
+          // 停用它也避免了旧消息里的老面板把副 API 抽出来的新数据覆盖回去。
+          function syncDataFromChat() {
+            return false;
+          }
+
+          // ============================================================
+          // 4. 副 API
+          // ============================================================
+          function getActiveApi() {
+            const api = appState.api;
+            if (!api || !api.configs || !api.configs.length) return null;
+            const id = api.activeId || api.configs[0].id;
+            return api.configs.find(function (c) { return c.id === id; }) || api.configs[0];
+          }
+
+          function normalizeBase(base) {
+            let b = String(base || '').trim().replace(/\/+$/, '');
+            b = b.replace(/\/chat\/completions$/i, '');
+            return b;
+          }
+
+          function callSecondaryAPI(messages, maxTokens, tempOverride) {
+            const cfg = getActiveApi();
+            if (!cfg || !cfg.base || !cfg.key || !cfg.model) {
+              return Promise.reject(new Error('未配置副 API'));
+            }
+            const url = normalizeBase(cfg.base) + '/chat/completions';
+            // 超时保护：模型卡住就自己断，别把面板永远挂成「处理中」
+            let ctrl = null;
+            let timer = null;
+            try { ctrl = new AbortController(); } catch (e) { ctrl = null; }
+            const timeoutMs = Math.max(15000, Number(cfg.timeout) || 90000);
+            const opt = {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + cfg.key
+              },
+              body: JSON.stringify({
+                model: cfg.model,
+                messages: messages,
+                temperature: (tempOverride !== undefined && tempOverride !== null && !isNaN(Number(tempOverride))) ? Number(tempOverride) : (Number(cfg.temp) || 0.3),
+                max_tokens: maxTokens || 900
+              })
+            };
+            if (ctrl) opt.signal = ctrl.signal;
+            const clearT = function () { if (timer) { clearTimeout(timer); timer = null; } };
+            const raceAbort = new Promise(function (_, rej) {
+              timer = setTimeout(function () {
+                if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+                rej(new Error('副 API 超时（' + Math.round(timeoutMs / 1000) + 's），已自动断开'));
+              }, timeoutMs);
+            });
+            return Promise.race([fetch(url, opt), raceAbort]).then(function (res) {
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              return res.json();
+            }).then(function (json) {
+              clearT();
+              const cc = json && json.choices && json.choices[0];
+              return (cc && (cc.message ? cc.message.content : cc.text)) || '';
+            }).catch(function (err) {
+              clearT();
+              throw err;
+            });
+          }
+
+          function extractJson(text) {
+            if (!text) return null;
+            let t = String(text).replace(/```json/gi, '').replace(/```/g, '').trim();
+            const a = t.indexOf('{'), b = t.lastIndexOf('}');
+            if (a >= 0 && b > a) {
+              try { return JSON.parse(t.slice(a, b + 1)); } catch (e) {}
+            }
+            const c = t.indexOf('['), d = t.lastIndexOf(']');
+            if (c >= 0 && d > c) {
+              try { return JSON.parse(t.slice(c, d + 1)); } catch (e) {}
+            }
+            return null;
+          }
+
+          function buildContextText(limit) {
+            const msgs = getMessages().slice(-(limit || 8));
+            let out = msgs.map(function (m) {
+              return String(m).replace(/<wh_panel>[\s\S]*?<\/wh_panel>/g, '').replace(/\s+/g, ' ').trim().slice(0, 600);
+            }).filter(Boolean).join('\n---\n');
+            return out.slice(-4000);
+          }
+
+          const PANEL_JSON_SCHEMA = '{' +
+            '"status":"状态（原主世界·待机中 / 副本探索中）","world":"副本名","mode":"记忆模式","relation":"宿命关系",' +
+            '"coinDelta":"这一轮净收支的星币整数，收入为正、支出为负，正文没提就写 0（只报变动，不要报余额）","scene":"当前位置与场景","npcs":"同场的人，没有写无",' +
+            '"userMask":"我方马甲","charMask":"对方马甲",' +
+            '"hp":"生命 0~100 纯数字","sp":"体力 0~100 纯数字","cond":"身体状态，几个字（正常/轻伤/重伤/中毒/昏迷）",' +
+            '"date":"世界内日期时刻原文，如 2024年10月01日 08:00","desire":"原主执念原句，没变就照抄上一次",' +
+            '"mainQuestTitle":"主线标题","mainQuestDesc":"这几段的进展，一句话",' +
+            '"deltas":[1,0,2],' +
+            '"subs":[{"desc":"已接支线","status":"进行中/可交付/已完成/已过期","reward":"奖励","due":"截止，没变就原样照抄"}],' +
+            '"sale":[{"name":"限时商品","price":"价格","expire":"剩余上架时间","desc":"效果"}],' +
+            '"bag":["12个格子，空位写空置格"],' +
+            '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字"},' +
+            '"npcList":[{"name":"姓名","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
+            '"sys":{"persona":"当前性格","score":"本轮评分 0~100","violation":"本轮违规，没有写无"},' +
+            '"cleared":[{"world":"结算的副本名","rank":"S/A/B/C","note":"一句话结局","title":"称号"}],' +
+            '"choices":[{"act":"此刻能做的具体事，不超过12字","dir":"一句方向，不超过16字"}]' +
+          '};'
+
+          // ============================================================
+          // v0.5.0 · 副 API 自动同步
+          // 主模型只写正文。每轮回复结束后，这里读「上次成功点之后」的新正文，
+          // 交给副 API 抽成 JSON；正文里不再有任何数据块。
+          // 失败不清空：同步点不前进，下一轮把漏掉的段一起补回来。
+          // 气运进度按「逐段增量」返回，脚本逐条限幅 ±3 再累加。
+          // ============================================================
+          function ensureSyncState() {
+            if (!appState.sync || typeof appState.sync !== 'object') {
+              appState.sync = { lastIdx: -1, fails: 0, failFrom: -1, lastOkAt: 0, busy: false };
+            }
+            const s = appState.sync;
+            if (typeof s.lastIdx !== 'number') s.lastIdx = -1;
+            if (typeof s.fails !== 'number') s.fails = 0;
+            if (typeof s.failFrom !== 'number') s.failFrom = -1;
+            return s;
+          }
+
+          function chatSegments() {
+            const out = [];
+            try {
+              const ctx = getSTContext();
+              if (ctx && Array.isArray(ctx.chat) && ctx.chat.length) {
+                ctx.chat.forEach(function (m, i) {
+                  if (!m || m.is_user) return;
+                  const t = String(m.mes || '');
+                  if (t.trim()) out.push({ idx: i, text: t });
+                });
+                return out;
+              }
+            } catch (e) {}
+            try {
+              let i = -1;
+              hostDoc.querySelectorAll('#chat .mes').forEach(function (node) {
+                i += 1;
+                const isUser = node.getAttribute('is_user') === 'true' ||
+                  (node.querySelector('.mes_block') && node.querySelector('.mes_block').classList.contains('user'));
+                if (isUser) return;
+                const txt = (node.querySelector('.mes_text') || node).textContent || '';
+                if (String(txt).trim()) out.push({ idx: i, text: String(txt) });
+              });
+            } catch (e) {}
+            return out;
+          }
+
+          function collectNewSegments() {
+            const s = ensureSyncState();
+            const all = chatSegments();
+            // 删过消息会让人数变少，旧游标可能掉到有效范围外；夹回末尾，免得从此再也不抽
+            if (all.length && s.lastIdx > all[all.length - 1].idx) {
+              s.lastIdx = all[all.length - 1].idx;
+              saveState();
+            }
+            const segs = [];
+            all.forEach(function (m) {
+              if (m.idx <= s.lastIdx) return;
+              const clean = String(m.text)
+                .replace(/<wh_panel>[\s\S]*?<\/wh_panel>/gi, '')
+                .replace(/\[WH_PANEL\][\s\S]*?\[\/WH_PANEL\]/gi, '')
+                .replace(/^[ \t]*CHOICE[ \t]*[|｜].*$/gim, '')
+                .trim();
+              if (clean) segs.push({ idx: m.idx, text: clean });
+            });
+            return { segs: segs, lastAll: all.length ? all[all.length - 1].idx : -1 };
+          }
+
+          function syncWarnSet(state, text) {
+            const box = hostDoc.getElementById('st-wh-sync-warn');
+            const txt = hostDoc.getElementById('st-wh-sync-warn-txt');
+            if (!box) return;
+            if (state === 'hide') { box.style.display = 'none'; return; }
+            box.style.display = 'flex';
+            box.className = 'st-wh-pending' + (state === 'bad' ? ' st-wh-sync-bad' : '');
+            if (txt) txt.textContent = text || '';
+          }
+
+          function updateSyncWarn() {
+            const s = ensureSyncState();
+            if (s.busy) { syncWarnSet('busy', '⏳ 正在同步面板…'); return; }
+            let _cfg = null;
+            try { _cfg = getActiveApi(); } catch (e) {}
+            if (!_cfg || !_cfg.base || !_cfg.key || !_cfg.model) {
+              syncWarnSet('bad', '⚠ 还没配副 API，面板不会自动更新 · 点这里去「设置」填一套');
+              return;
+            }
+            if (Number(s.fails) > 0) {
+              const from = Number(s.failFrom) >= 0 ? (Number(s.failFrom) + 1) + ' 楼' : '上次';
+              syncWarnSet('bad', '⚠ ' + from + '起同步失败（连续 ' + s.fails + ' 次），面板停在旧数据 · 点这里重试');
+              return;
+            }
+            syncWarnSet('hide');
+          }
+
+          function autoSync(opts) {
+            opts = opts || {};
+            // 后台跑的时候面板可能没打开过；先确认 appState 属于当前这条聊天
+            try { refreshScopeIfNeeded(); } catch (e) {}
+            const s = ensureSyncState();
+            if (s.busy) return Promise.resolve(false);
+            const cfg = getActiveApi();
+            if (!cfg || !cfg.base || !cfg.key || !cfg.model) return Promise.resolve(false);
+
+            const got = collectNewSegments();
+            let segs = got.segs;
+            if (!segs.length) {
+              if (opts.manual) showToast('面板已是最新，没有新正文可抽');
+              return Promise.resolve(false);
+            }
+            // 一次最多 8 段；超出的留到下一轮（取最早的 8 段，游标只推到本批末尾，绝不跳过）
+            if (segs.length > 8) segs = segs.slice(0, 8);
+
+            const p = appState.player;
+            // 发请求这一刻的档位：回包时如果人已经切到别的聊天，这份数据一个字都不许写
+            const scopeAtStart = String(appState._scope || '');
+            // 请求发出这一刻的本地快照：回包时用来判断玩家有没有在等待期间买了东西
+            const snap = {
+              coins: String(p.coins),
+              bag: JSON.stringify(p.bag || []),
+              sale: JSON.stringify(p.sale || [])
+            };
+            const last = JSON.stringify({
+              status: p.status, world: p.world, mode: p.mode, relation: p.relation,
+              scene: p.scene, npcs: p.npcs, userMask: p.userMask, charMask: p.charMask,
+              mainQuestTitle: p.mainQuestTitle, mainQuestProgress: p.mainQuestProgress,
+              mainQuestDesc: p.mainQuestDesc, subs: p.subs, sale: p.sale, bag: p.bag,
+              hp: p.hp, sp: p.sp, cond: p.cond, date: p.date, desire: p.desire,
+              lore: p.lore, npcList: p.npcList
+            });
+
+            const body = segs.map(function (x, i) {
+              return '【第' + (i + 1) + '段】\n' + String(x.text).slice(-2400);
+            }).join('\n\n');
+
+            const sys = '你是快穿语C面板的数据抽取器。根据新增正文，更新面板状态。只输出一个 JSON 对象，不要解释，不要代码块。' +
+              '正文里没提到的字段一律沿用上一次的值，不许自己补、不许清空；支线的 due 必须原样照抄上一次的数据，除非正文明确写了新期限。' +
+              'deltas 是本轮气运回收进度的逐段增减：正好 ' + segs.length + ' 个整数，与新增正文的段数一一对应，每段只能是 -3 到 3，多数情况是 1，没有变化写 0。不要给总分，不要合并成一段。' +
+              'choices 是此刻玩家真正能做的 2~3 件事，动作不超过 12 字、动宾结构，方向不超过 16 字、是钩子不是解释；凑不出就少给，别写「继续观察」「随机应变」这类空话。' +
+              'lore 是副本的底子：开场那轮写出来，之后没变就原样照抄，一个字都别改。' +
+              'npcList 只写在场或有变化的人，最多 8 个，没提到的人不要删、不要补。' +
+              'npcList 里只填正文能支撑的东西：plan 是他眼下要去做的事，secret 是正文里露出苗头、还没被挑破的事；推不出来就留空，不许编幕后真相。' +
+              'coinDelta 只写这几段正文里明确发生的收支（买东西、领报酬），不许拿余额反推、没写就填 0。' +
+              'sys.score 是这几段里玩家做法的评分（0~100，基准 60），sys.violation 没有写无。' +
+              'cleared 只在副本正式结算时填，其余时候给空数组。结构：' + PANEL_JSON_SCHEMA;
+
+            const user = '【上一次面板数据】' + last + '\n\n【新增正文，共 ' + segs.length + ' 段】\n' + body +
+              '\n\n请输出更新后的 JSON。';
+
+            s.busy = true;
+            try { setSyncBusy(true); } catch (e) {}
+            updateSyncWarn();
+            if (opts.manual) showToast('🔄 正在同步面板…');
+
+            return callSecondaryAPI([
+              { role: 'system', content: sys },
+              { role: 'user', content: user }
+            ], 2200).then(function (text) {
+              const obj = extractJson(text);
+              if (!obj) throw new Error('返回内容不是 JSON');
+              // 等待期间切了聊天：这份回包属于上一个档，直接丢掉，连游标都不动
+              if (scopeAtStart !== String(chatScope() || '')) {
+                console.warn('[万界快穿面板] 回包时聊天已切换（' + scopeAtStart + ' → ' + chatScope() + '），本次结果已丢弃');
+                return false;
+              }
+              applySyncResult(obj, segs, snap);
+              s.lastIdx = segs[segs.length - 1].idx;
+              s.fails = 0;
+              s.failFrom = -1;
+              s.lastOkAt = Date.now();
+              saveState();
+              renderAllViews();
+              if (opts.manual) showToast('✨ 面板已同步');
+              return true;
+            }).catch(function (err) {
+              s.fails = Number(s.fails || 0) + 1;
+              if (Number(s.failFrom) < 0) s.failFrom = segs[0].idx;
+              saveState();
+              console.warn('[快穿面板] 副 API 同步失败（数据保留，下一轮补）', err);
+              if (opts.manual) {
+                showToast('⚠️ 同步失败：' + (err && err.message ? err.message : '未知错误') + '（数据保留，下一轮自动补）');
+              }
+              return false;
+            }).then(function (ok) {
+              s.busy = false;
+              try { setSyncBusy(false); } catch (e) {}
+              updateSyncWarn();
+              return ok;
+            });
+          }
+
+          function applySyncResult(o, segs, snap) {
+            if (!o || typeof o !== 'object') return;
+            const p = appState.player;
+            const backup = JSON.stringify(p);
+            try {
+              // ① 场景与人物描述（纯剧情，直接写）
+              ['status', 'world', 'mode', 'relation', 'scene', 'npcs',
+                'userMask', 'charMask', 'mainQuestTitle', 'mainQuestDesc',
+                'hp', 'sp', 'cond', 'date', 'desire'
+              ].forEach(function (k) {
+                if (o[k] !== undefined && o[k] !== null && String(o[k]).trim() !== '') p[k] = String(o[k]).trim();
+              });
+
+              // ② 副本状态机：先翻状态位（换副本会清零），再累加本轮增量
+              const _st = String(p.status || '').replace(/\s/g, '');
+              const _wd = String(p.world || '').trim();
+              const _prevWorld = String(p._lastWorld || '');
+              const _prevInst = p.inst === true;
+              // 只认「整个状态串就是回主世界」这几种写法，别让「原主世界线的副本探索中」被判成回家
+              // 回家只认「状态串开头就是回家」这几种写法：
+              //   「结算完毕」「已脱离副本」「已回归原世界」「原主世界·待机中」
+              // 「副本探索中·已脱离险境」「已脱离爆炸范围」只是脱身，不是离开副本 —— 不能清场
+              const _stHead = _st.replace(/^[（(【\[\s]+/, '');
+              const _homeHead = /^(结算已?完成?|结算|已脱离副本|已脱离此副本|脱离副本|已回归|回归原世界|回到原世界|原主世界|主世界|原世界|待机)/.test(_stHead);
+              const _stillIn = /探索中|进行中|执行中|通关中/.test(_st) || (!_homeHead && /副本/.test(_st));
+              const _backHome = (!_stillIn && _homeHead) || !_wd || _wd === '暂未进入副本' || _wd === '原世界';
+              p.inst = !_backHome;
+              // 世界名只做严格比对（去掉连接符与标点），不再拿前 6 个字猜
+              const _nw = function (s) { return String(s || '').replace(/[\s·・\-—_－（）()【】\[\]：:，,。.、]/g, ''); };
+              const _a = _nw(_prevWorld), _b = _nw(_wd);
+              let _sameWorld = !_prevWorld || !_wd || _a === _b;
+              if (!_sameWorld && _a && _b) {
+                const lo = _a.length <= _b.length ? _a : _b;
+                const hi = _a.length <= _b.length ? _b : _a;
+                _sameWorld = hi.indexOf(lo) >= 0 && lo.length >= hi.length * 0.8;
+              }
+              if (p.inst && !_sameWorld) {
+                // 换副本：上个副本的支线、委托、限时货、人物册、世界概述、主线进度、身体状态都不能带过来
+                clearInstanceData(p, { resetQuestText: true });
+              }
+              p._lastWorld = _wd;
+              if (!p.inst && (_prevInst || _prevWorld)) {
+                // 结算回主世界：收回上一个副本的注入。行囊不动 —— 买到手的东西跨世界带着走
+                clearInstanceData(p);   // 委托池、限时货、主线奖励标记一起清，别让上个世界的公告跟着回家
+                p._lastWorld = '';
+              }
+
+              // ③ 气运进度：逐段增量，每条各自限幅 ±3，再累加
+              let cur = parseInt(p.mainQuestProgress, 10);
+              if (isNaN(cur)) cur = 0;
+              const dl = Array.isArray(o.deltas) ? o.deltas
+                : (Array.isArray(o.mainQuestDeltas) ? o.mainQuestDeltas : null);
+              if (dl && dl.length) {
+                const n = Math.min(dl.length, (segs && segs.length) || dl.length);
+                for (let i = 0; i < n; i++) {
+                  let v = parseInt(dl[i], 10);
+                  if (isNaN(v)) v = 0;
+                  if (v > 3) v = 3;
+                  if (v < -3) v = -3;
+                  cur = Math.max(0, Math.min(100, cur + v));
+                }
+              } else if (o.mainQuestProgress !== undefined && String(o.mainQuestProgress).trim() !== '') {
+                const m2 = String(o.mainQuestProgress).match(/-?\d+/);
+                let nx = m2 ? parseInt(m2[0], 10) : NaN;
+                if (!isNaN(nx)) {
+                  if (nx - cur > 3) nx = cur + 3;
+                  if (cur - nx > 3) nx = cur - 3;
+                  cur = Math.max(0, Math.min(100, nx));
+                }
+              }
+              const wasDone = parseInt(p.mainQuestProgress, 10) >= 100;
+              p.mainQuestProgress = String(cur);
+              p.mainQuestReward = cur + '/100';
+              // 主线满 100 由面板直接落一笔钱，不等模型口播（模型报的数不可靠）
+              // 每个副本只发一次：进度被报低再爬回来不再发，换副本/回家才复位
+              let _payoutRound = false;
+              if (cur >= 100 && p.mainQuestRewarded === undefined) p.mainQuestRewarded = !!wasDone;
+              if (cur >= 100 && !p.mainQuestRewarded) {
+                p.mainQuestRewarded = true;
+                _payoutRound = true;
+                p.coins = String(coinsNum() + 1000);
+                try { flashCoins(); } catch (e) {}
+                try { showToast('🏅 主线达成，星币 +1000 已入账'); } catch (e) {}
+              } else if (cur >= 100) {
+                p.mainQuestRewarded = true;
+              }
+
+              // ④ 星币：面板才是账本的主人。副 API 只报「这一轮净收支」，绝不报余额，
+              //    所以商城扣的钱不会被模型瞎算的余额冲掉，也没法靠报高余额刷币。
+              if (o.coinDelta !== undefined && o.coinDelta !== null && String(o.coinDelta).trim() !== '') {
+                const md = String(o.coinDelta).match(/-?\d+/);
+                if (md) {
+                  let d = parseInt(md[0], 10);
+                  if (isNaN(d)) d = 0;
+                  // 主线达标这轮，奖励已经由面板发过了，模型再报一遍收入就是双计
+                  if (_payoutRound && d > 0) d = 0;
+                  d = Math.max(-2000, Math.min(2000, d));
+                  if (d !== 0) p.coins = String(Math.max(0, coinsNum() + d));
+                }
+              }
+              // ④之二 行囊：只增不减。模型没提到的格子一律保留，空位写回来也不清——
+              //    「买到手的就是我的」，玩家自己买的道具不能被一次抽取抹掉
+              if (Array.isArray(o.bag) && o.bag.length) {
+                const bag = Array.isArray(p.bag) ? p.bag.slice(0, 12) : [];
+                while (bag.length < 12) bag.push('空置格');
+                o.bag.slice(0, 12).forEach(function (x, i) {
+                  const v = String(x === undefined || x === null ? '' : x).trim();
+                  if (!v || v === '空置格') return;
+                  bag[i] = v;
+                });
+                p.bag = bag;
+              }
+
+              // ⑤ 支线：空数组不清空；按 desc 合并并保留 tag/risk/bornRound；上限 3 条
+              if (Array.isArray(o.subs) && o.subs.length) {
+                const oldList = Array.isArray(p.subs) ? p.subs : [];
+                const merged = o.subs.filter(function (x) { return x && x.desc; }).map(function (ns) {
+                  const hit = oldList.filter(function (x) { return x && x.desc === ns.desc; })[0];
+                  if (hit && /已完成/.test(String(hit.status || ''))) {
+                    return Object.assign({}, hit, { reward: ns.reward || hit.reward, stale: false });
+                  }
+                  const st2 = normSubStatus(ns.status || (hit && hit.status) || '进行中');
+                  if (hit) return Object.assign({}, hit, { status: st2, reward: ns.reward || hit.reward, due: ns.due || hit.due || '', stale: false });
+                  return { desc: ns.desc, status: st2, reward: ns.reward || '', due: ns.due || '' };
+                });
+                oldList.forEach(function (x) {
+                  if (!x || merged.some(function (m) { return m.desc === x.desc; })) return;
+                  merged.push(Object.assign({}, x, { stale: true }));
+                });
+                // 已完成的不再占「三条」的名额，排到后面；只裁未完成的，裁掉谁就撤掉谁的注入
+                const _done = merged.filter(function (x) { return /已完成/.test(String(x.status || '')); });
+                const _act = merged.filter(function (x) { return !/已完成/.test(String(x.status || '')); });
+                if (_act.length > 3) {
+                  _act.slice(3).forEach(function (x) {
+                    if (x && x.tag) { try { uninjectQuestRisk(x.tag); } catch (e) {} }
+                  });
+                }
+                p.subs = _act.slice(0, 3).concat(_done).slice(0, 6);
+              }
+
+              // ⑥ 限时货：本地优先。等待回包期间买掉的货，不能被旧列表重新上架
+              const saleMovedLocally = snap && JSON.stringify(p.sale || []) !== String(snap.sale);
+              if (!saleMovedLocally && Array.isArray(o.sale) && o.sale.length) {
+                p.sale = o.sale.filter(function (x) { return x && x.name; });
+              }
+
+              // ⑦ 世界档案（锁定后不再被覆盖）
+              if (o.lore && typeof o.lore === 'object' && o.lore.world && !(appState.flags && appState.flags.loreLocked)) {
+                p.lore = {
+                  world: String(o.lore.world || '').trim(),
+                  fault: String(o.lore.fault || '').trim(),
+                  end: String(o.lore.end || '').trim()
+                };
+              }
+
+              // ⑧ 人物册：按名字合并，本轮没提到的不删，只标 stale；上限 8
+              if (Array.isArray(o.npcList) && o.npcList.length) {
+                const oldN = Array.isArray(p.npcList) ? p.npcList : [];
+                const byName = {}, order = [];
+                oldN.forEach(function (n) {
+                  if (!n || !n.name) return;
+                  byName[n.name] = n; order.push(n.name);
+                });
+                const mentioned = {};
+                o.npcList.forEach(function (n) {
+                  if (!n || !n.name) return;
+                  mentioned[n.name] = 1;
+                  if (!byName[n.name]) order.push(n.name);
+                  byName[n.name] = Object.assign({}, byName[n.name] || {}, n);
+                });
+                // 本轮出现的先占位，老的没人提就往后排，满 8 个时先淘汰长期不出现的
+                const freshList = order.filter(function (k) { return mentioned[k]; }).map(function (k) { return byName[k]; });
+                const staleList = order.filter(function (k) { return !mentioned[k]; }).map(function (k) { return byName[k]; });
+                p.npcList = freshList.map(function (n) { return Object.assign({}, n, { stale: false }); })
+                  .concat(staleList.map(function (n) { return Object.assign({}, n, { stale: true }); }))
+                  .filter(function (n) { return n && n.name; })
+                  .slice(0, 8);
+              }
+
+              // ⑨ 001 的性格与评分
+              if (o.sys && typeof o.sys === 'object') {
+                p.sys = Object.assign({ code: '001', persona: '毒舌', score: '', violation: '无' }, p.sys || {});
+                if (o.sys.persona) p.sys.persona = String(o.sys.persona).trim();
+                if (o.sys.score !== undefined && o.sys.score !== null) p.sys.score = String(o.sys.score).trim();
+                if (o.sys.violation !== undefined && o.sys.violation !== null) p.sys.violation = String(o.sys.violation).trim();
+              }
+
+              // ⑩ 通关档案：走现成的 mergeCleared（去重 / 更新 / 上限 30）
+              if (Array.isArray(o.cleared) && o.cleared.length) mergeCleared(o.cleared);
+
+              // ⑪ 选项：有就换，空就保留上一批（总比空着好）
+              if (Array.isArray(o.choices)) {
+                const list = o.choices.filter(function (x) { return x && x.act; }).slice(0, 3).map(function (x) {
+                  return { act: String(x.act).trim(), dir: String(x.dir || '').trim() };
+                });
+                if (list.length) appState.choices = list;
+              }
+
+              saveState();
+              try { syncLoreInjection(); } catch (e) {}
+            } catch (e) {
+              // 任何一处炸了都整块回滚，避免「写了一半 + 下轮重试又加一遍」
+              try { appState.player = JSON.parse(backup); } catch (e2) {}
+              throw e;
+            }
+          }
+
+          // 每轮 AI 回复结束后自动抽一次。原生酒馆用 ctx.eventSource，酒馆助手用 eventOn。
+          function installAutoSync() {
+            try {
+              ['__whAutoSync', '__whAutoSwipe'].forEach(function (k) {
+                if (hostWin[k]) {
+                  try { if (typeof hostWin.eventRemove === 'function') hostWin.eventRemove(hostWin[k]); } catch (e) {}
+                  hostWin[k] = null;
+                }
+              });
+
+              const handler = function () {
+                try {
+                  const ctx = getSTContext();
+                  const arr = ctx && Array.isArray(ctx.chat) ? ctx.chat : null;
+                  if (arr && arr.length) {
+                    const lm = arr[arr.length - 1];
+                    if (lm && lm.is_user) return;
+                  }
+                } catch (e) {}
+                setTimeout(function () { try { autoSync({}); } catch (e) {} }, 1200);
+              };
+
+              const swipeHandler = function () {
+                try {
+                  const s = ensureSyncState();
+                  const all = chatSegments();
+                  if (!all.length) return;
+                  s.lastIdx = Math.max(-1, all[all.length - 1].idx - 1);
+                  saveState();
+                  setTimeout(function () { try { autoSync({}); } catch (e) {} }, 1200);
+                } catch (e) {}
+              };
+
+              // ① 原生酒馆（不装酒馆助手也走这条）
+              let boundNative = false;
+              try {
+                const ctx = getSTContext();
+                const ET = ctx && ctx.event_types;
+                if (ctx && ctx.eventSource && typeof ctx.eventSource.on === 'function' && ET) {
+                  if (ET.MESSAGE_RECEIVED) { ctx.eventSource.on(ET.MESSAGE_RECEIVED, handler); boundNative = true; }
+                  if (ET.MESSAGE_SWIPED) { ctx.eventSource.on(ET.MESSAGE_SWIPED, swipeHandler); }
+                }
+              } catch (e) {}
+
+              // ② 酒馆助手（有就再挂一份，重复触发被 busy + 游标挡掉）
+              try {
+                const EV = hostWin.tavern_events || {};
+                if (typeof hostWin.eventOn === 'function' && EV.MESSAGE_RECEIVED) {
+                  hostWin.__whAutoSync = hostWin.eventOn(EV.MESSAGE_RECEIVED, handler);
+                  if (EV.MESSAGE_SWIPED) hostWin.__whAutoSwipe = hostWin.eventOn(EV.MESSAGE_SWIPED, swipeHandler);
+                  boundNative = true;
+                }
+              } catch (e) {}
+
+              if (!boundNative) console.warn('[万界快穿面板] 没拿到任何事件总线，面板不会自动更新（手动 ↻ 仍可用）');
+            } catch (e) {}
+          }
+
+          // v0.5.0：手动「同步面板」= 立即补抽一次（平时每轮自动跑，这个是兜底）
+          function refreshAllByAPI() {
+            const cfg = getActiveApi();
+            if (!cfg || !cfg.base || !cfg.key || !cfg.model) {
+              showToast('⚠️ 还没配置副 API，去「设置」里填一套');
+              switchTab('settings');
+              return;
+            }
+            autoSync({ manual: true });
+          }
+
+          function applyPanelJSON(o) {
+            const p = appState.player;
+            if (!o || typeof o !== 'object') return;
+            ['status', 'world', 'mode', 'relation', 'coins', 'scene', 'npcs',
+              'userMask', 'charMask', 'mainQuestTitle', 'mainQuestDesc', 'mainQuestReward'
+            ].forEach(function (k) {
+              if (o[k] !== undefined && o[k] !== null && String(o[k]).trim() !== '') p[k] = String(o[k]).trim();
+            });
+            // —— 副 API 这条路也要守 ±3，否则它会一次把进度写满 ——
+            if (o.mainQuestProgress !== undefined && o.mainQuestProgress !== null && String(o.mainQuestProgress).trim() !== '') {
+              const _m2 = String(o.mainQuestProgress).match(/-?\d+/);
+              const _pv = parseInt(p.mainQuestProgress, 10);
+              let _nx = _m2 ? parseInt(_m2[0], 10) : NaN;
+              if (!isNaN(_nx)) {
+                if (!isNaN(_pv)) {
+                  if (_nx - _pv > 3) _nx = _pv + 3;
+                  if (_pv - _nx > 3) _nx = _pv - 3;
+                }
+                p.mainQuestProgress = String(Math.max(0, Math.min(100, _nx)));
+                p.mainQuestReward = p.mainQuestProgress + '/100';
+              }
+            }
+            if (Array.isArray(o.subs)) {
+              const _old = Array.isArray(p.subs) ? p.subs : [];
+              p.subs = o.subs.filter(function (x) { return x && x.desc; }).slice(0, 6).map(function (x) {
+                const hit = _old.filter(function (y) { return y && y.desc === x.desc; })[0];
+                const st2 = normSubStatus(x.status || (hit && hit.status) || '进行中');
+                if (hit) return Object.assign({}, hit, { status: st2, reward: x.reward || hit.reward, due: x.due || hit.due || '' });
+                return { desc: x.desc, status: st2, reward: x.reward || '', due: x.due || '' };
+              });
+            }
+            if (Array.isArray(o.sale)) p.sale = o.sale.filter(function (x) { return x && x.name; });
+            if (Array.isArray(o.bag) && o.bag.length) {
+              const bag = o.bag.slice(0, 12).map(function (x) { return x || '空置格'; });
+              while (bag.length < 12) bag.push('空置格');
+              p.bag = bag;
+            }
+            if (o.sys && o.sys.persona) p.sys = Object.assign({}, p.sys || {}, { code: o.sys.code || '001', persona: o.sys.persona });
+            syncLoreInjection();
+          }
+
+          function refreshCommissions() {
+            const cfg = getActiveApi();
+            if (!cfg) {
+              if (!appState.player.world || appState.player.world === '暂未进入副本') {
+                showToast('📌 还没进入副本，没有可接委托');
+                return;
+              }
+              // 没有副API就不刷新，绝不往对话里塞东西
+              showToast('⚠️ 未配置副 API，委托暂时刷不了');
+              return;
+            }
+            if (!appState.player.world || appState.player.world === '暂未进入副本') {
+              showToast('📌 还没进入副本，没有可接委托');
+              return;
+            }
+            const ctx = buildContextText(8);
+            const sys = '你是快穿世界的委托生成器。根据当前副本题材、玩家身份与最近剧情，生成 3 条玩家现在就能去做的支线委托，三条各占一个档位，顺序固定为：顺手、狗血、风浪越大鱼越大。\n' +
+              '【三档性格】\n' +
+              '1) 顺手：中规中矩的正常差事——跑腿、递话、找东西、送货、参加比赛、做出某个成果、开通某条通道。风险低，30~90 星币。中规中矩是它的职责，不是缺点。\n' +
+              '2) 狗血：专门折腾人和人的关系，必须有乐子。荒诞、莫名其妙、好笑、让人替当事人捂脸，代价是脸不是命，100~220 星币。严禁写成正经危机、苦情戏、生死抉择，严禁黑帮追杀、绑架勒索这类外部凶险。\n' +
+              '3) 风浪越大鱼越大：玩家接之前看不到内容，所以它必须极端——要么荒诞到离谱，要么难到要命，绝不能中规中矩。报酬显著最高，260~520 星币。\n' +
+              '【硬性要求】\n' +
+              'A. 必须属于当前世界的题材体系，禁止跨题材；\n' +
+              'B. 必须接得上最近发生的事，落到具体的人、地点、物件上；\n' +
+              'C. 只写表面引线与可延展方向，不许提前写出完整因果或最终结局，留白给正文去演；\n' +
+              'D. 不许写"三年内达到某境界"这类无法在当下执行的目标；\n' +
+              'E. 不许为了制造危机硬塞脱离基调的东西（阴谋论、第三方勒索、黑白两道追查、强行工具人化），角色行为必须符合各自日常逻辑；\n' +
+              'F. 标题不超过 14 字，不要用书名号。\n' +
+              '只输出 JSON 数组，不要解释，元素结构：{"diff":"顺手|狗血|风浪越大鱼越大","title":"标题","detail":"做什么、找谁、去哪、时限，一句话说清","reward":数字,"expire":"本幕内有效"}';
+            const user = '【当前副本】' + appState.player.world + '\n【我的身份】' + appState.player.userMask + '\n【当前场景】' + appState.player.scene + '\n【同场NPC】' + appState.player.npcs + '\n【最近剧情】\n' + (ctx || '（无）');
+
+            setSyncBusy(true);
+            showToast('🔍 你在附近打听了一圈消息…');
+            callSecondaryAPI([
+              { role: 'system', content: sys },
+              { role: 'user', content: user }
+            ], 900).then(function (text) {
+              let arr = extractJson(text);
+              if (arr && !Array.isArray(arr) && Array.isArray(arr.pool)) arr = arr.pool;
+              if (!Array.isArray(arr) || !arr.length) throw new Error('返回内容不是委托数组');
+              appState.player.pool = arr.slice(0, 3).map(function (x) {
+                return {
+                  title: x.title || x.name || '未知委托',
+                  diff: x.diff || x.difficulty || '顺手',
+                  detail: x.detail || x.desc || '',
+                  reward: String(x.reward || '150'),
+                  expire: x.expire || '本幕内有效',
+                  risk: '',
+                  bornRound: Number(appState.player.round || 0)
+                };
+              });
+              saveState();
+              renderAllViews();
+              showToast('📜 消息很杂，但有三个值得跑一趟');
+            }).catch(function (err) {
+              console.warn('[快穿面板] 刷新委托失败', err);
+              showToast('⚠️ 刷新失败：' + (err && err.message ? err.message : '未知错误'));
+            }).then(function () {
+              setSyncBusy(false);
+            });
+          }
+
+          function isBigQuest(diff) {
+            return /风浪越大鱼越大|搏命/.test(String(diff || ''));
+          }
+
+          function rollRisk() {
+            const r = Math.random();
+            if (r < 0.45) return '无事';
+            if (r < 0.80) return '小险';
+            return '大凶';
+          }
+
+          function injectQuestRisk(tag, risk) {
+            if (!tag || !risk) return false;
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (!th || typeof th.injectPrompt !== 'function') return false;
+              th.injectPrompt({
+                id: 'wh-risk-' + tag,
+                role: 'system',
+                position: 'in_chat',
+                depth: 0,
+                should_scan: false,
+                content: '【委托风险·内部信息，不得向玩家透露】本次支线的真实风险等级为「' + risk + '」。请据此安排后续遭遇与代价：无事＝多半虚惊一场，顺利推进；小险＝有波折，可能要付出金钱、人情或一点伤；大凶＝极度凶险，随时可能重伤、失去重要之物、暴露身份甚至濒死。风险必须从剧情里自然显形，不许在正文里直接说出等级，也不许提示玩家。'
+              });
+              return true;
+            } catch (e) { return false; }
+          }
+
+          function injectLore() {
+            try {
+              const p = appState.player;
+              const lore = p.lore || {};
+              const people = Array.isArray(p.npcList) ? p.npcList : [];
+              if (!lore.world && !people.length) return false;
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (!th || typeof th.injectPrompt !== 'function') return false;
+              let txt = '【本副本恒定设定·每轮照此演绎，不得改动】\n';
+              if (lore.world) txt += '世界：' + lore.world + '\n';
+              if (lore.fault) txt += '病灶：' + lore.fault + '\n';
+              if (lore.end) txt += '走向：' + lore.end + '\n';
+              people.slice(0, 8).forEach(function (n) {
+                const bits = [n.role, n.state, n.location].filter(Boolean).join('｜');
+                txt += '人物 ' + (n.name || '') + '：' + bits + (n.note ? '｜' + n.note : '') +
+                  (n.persona ? '｜脾性 ' + n.persona : '') +
+                  (n.want ? '｜想要 ' + n.want : '') +
+                  (n.attitude ? '｜对你 ' + n.attitude : '') + '\n';
+              });
+              txt += '这些人的脾性、目标与立场已经定下，各自在推进自己的事，不因 {{user}} 出现而改变，也不会因为被看穿就变蠢。';
+              th.injectPrompt({
+                id: 'wh-lore',
+                role: 'system',
+                position: 'in_chat',
+                depth: 0,
+                should_scan: false,
+                content: txt
+              });
+              return true;
+            } catch (e) { return false; }
+          }
+
+          function uninjectLore() {
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (th && typeof th.uninjectPrompt === 'function') th.uninjectPrompt('wh-lore');
+            } catch (e) {}
+          }
+          // 注入的唯一开关：在副本里才注入，回主世界立刻收回，别把上个副本的设定带回家
+          function syncLoreInjection() {
+            const p = appState.player;
+            if (p.inst === true) { injectLore(); return; }
+            uninjectLore();
+          }
+
+
+          function uninjectQuestRisk(tag) {
+            if (!tag) return;
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (th && typeof th.uninjectPrompt === 'function') th.uninjectPrompt('wh-risk-' + tag);
+            } catch (e) {}
+          }
+
+          function acceptCommission(idx) {
+            const p = appState.player;
+            const item = p.pool[idx];
+            if (!item) return;
+            const activeSubs = (Array.isArray(p.subs) ? p.subs : []).filter(function (s) {
+              return s && !s.stale && !/已完成|已过期/.test(String(s.status || ''));
+            }).length;
+            if (activeSubs >= 3) {
+              showToast('⚠️ 已接支线最多三条，先完成或放弃一条');
+              return;
+            }
+            const big = isBigQuest(item.diff);
+            const risk = big ? rollRisk() : '';
+            p.qseq = Number(p.qseq || 0) + 1;
+            const tag = 'q' + p.qseq;
+            const sub = {
+              desc: item.title || (big ? '风浪越大鱼越大' : '未命名委托'),
+              status: '进行中',
+              reward: item.reward + '星币',
+              detail: item.detail || '',
+              diff: item.diff || '',
+              risk: risk,
+              tag: tag,
+              bornRound: Number(p.round || 0)
+            };
+            p.subs.push(sub);
+            p.pool.splice(idx, 1);
+
+            let body = '[接取委托]\n[内容]: ' + sub.desc + '\n' +
+              (item.diff ? '[档位]: ' + item.diff + '\n' : '') +
+              '[报酬]: ' + item.reward + ' 星币\n' +
+              (sub.detail ? '[详情]: ' + sub.detail + '\n' : '') +
+              '[要求]: 让这条支线正式进入剧情并持续推进';
+            addPending(body, tag);
+            if (risk) injectQuestRisk(tag, risk);
+
+            saveState();
+            renderAllViews();
+            showToast(big ? ('✅ 已接下：' + sub.desc + '，风浪已起，自己保重') : ('✅ 已静默接取：' + sub.desc + '（下次聊天时自动同步给AI）'));
+          }
+
+          function dropCommission(idx) {
+            const p = appState.player;
+            const item = p.subs[idx];
+            if (!item) return;
+            p.subs.splice(idx, 1);
+            const tag = item.tag || '';
+            const revoked = tag ? removePendingByTag(tag) : false;
+            uninjectQuestRisk(tag);
+            if (revoked) {
+              showToast('🗑 已取消，还没发出去的同步也一并撤回了');
+            } else {
+              addPending('[放弃委托]\n[内容]: ' + item.desc + '\n[后续]: 这条线就此作罢，不必再推进', 'drop-' + (tag || item.desc));
+              showToast('已静默放弃：' + item.desc);
+            }
+            saveState();
+            renderAllViews();
+          }
+
+          // 每收到一条 AI 回复，轮数 +1；委托在抽屉里超过 20 轮自动下架
+          function installRoundTick() {
+            try {
+              if (hostWin.__whRoundTick) {
+                try { if (typeof hostWin.eventRemove === 'function') hostWin.eventRemove(hostWin.__whRoundTick); } catch (e) {}
+                hostWin.__whRoundTick = null;
+              }
+              const tick = function () {
+                try {
+                  const p = appState.player;
+                  p.round = Number(p.round || 0) + 1;
+                  if (Array.isArray(p.pool) && p.pool.length) {
+                    const before = p.pool.length;
+                    p.pool = p.pool.filter(function (q) {
+                      return (p.round - Number(q.bornRound || 0)) <= 20;
+                    });
+                    if (p.pool.length !== before) showToast('🕸 有委托在抽屉里放馊了，已经下架');
+                  }
+                  // 面板变动清单真的随某条消息发出去了，才从队列里划掉
+                  try {
+                    const ctx = getSTContext();
+                    const arr = ctx && Array.isArray(ctx.chat) ? ctx.chat : null;
+                    if (arr && arr.length && appState.pending && appState.pending.length) {
+                      // MESSAGE_RECEIVED 时最后一条必然是 AI，所以要往前看：
+                      // 最近几条里有「玩家发的【面板同步】」而且它后面已经来了 AI 回话，才算真发出去了
+                      for (let _i = arr.length - 2; _i >= 0 && _i >= arr.length - 4; _i--) {
+                        const m = arr[_i];
+                        const mt = String((m && (m.mes || m.message)) || '');
+                        if (m && m.is_user && mt.indexOf('【面板同步】') >= 0) {
+                          // 只划掉这条消息里真的带出去的条目；发送之后新买的、新用的要留着
+                          const before = appState.pending.length;
+                          appState.pending = appState.pending.filter(function (x) {
+                            const t = String(pendText(x) || '').trim();
+                            if (!t) return false;
+                            const head = t.slice(0, 24);
+                            return mt.indexOf(head) < 0;
+                          });
+                          if (before !== appState.pending.length) {
+                            try { saveState(); } catch (e) {}
+                          }
+                          break;
+                        }
+                      }
+                    }
+                  } catch (e) {}
+                  try { maybeSpecialMission(); } catch (e) {}
+                  saveState();
+                  renderAllViews();
+                } catch (e) {}
+              };
+              // 先绑酒馆原生事件；没有再退回酒馆助手。都没有就算了，别让轮次恒为 0 还静默
+              let bound = false;
+              try {
+                const ctx = getSTContext();
+                const ET = ctx && ctx.event_types;
+                if (ctx && ctx.eventSource && typeof ctx.eventSource.on === 'function' && ET && ET.MESSAGE_RECEIVED) {
+                  ctx.eventSource.on(ET.MESSAGE_RECEIVED, tick);
+                  bound = true;
+                }
+              } catch (e) {}
+              const EV = hostWin.tavern_events || {};
+              if (!bound && EV.MESSAGE_RECEIVED && typeof hostWin.eventOn === 'function') {
+                hostWin.__whRoundTick = hostWin.eventOn(EV.MESSAGE_RECEIVED, tick);
+                bound = true;
+              }
+              if (!bound) console.warn('[万界快穿面板] 没拿到事件总线，轮次/特派不会推进');
+            } catch (e) {}
+          }
+
+          // 官方特派：只能由代码阈值触发，不许模型自己觉得「这很特殊」
+          function maybeSpecialMission() {
+            const p = appState.player;
+            if (!appState.special || typeof appState.special !== 'object') appState.special = {};
+            const sp = appState.special;
+            const cl = Array.isArray(p.cleared) ? p.cleared.length : 0;
+            const coins = coinsNum(p.coins);
+            const round = Number(p.round || 0);
+            const subs = Array.isArray(p.subs) ? p.subs : [];
+
+            // A｜每通关三个世界，管理局会亲自塞一单
+            if (cl > 0 && cl % 3 === 0 && sp.cleared !== cl) {
+              sp.cleared = cl;
+              addPending('[官方特派]\n[来源]: 管理局直派（不是论坛，不是民间）\n[稀有度]: 三的倍数才会出现\n[内容]: 001 难得正经一次，转达一份没有走罗盘的正式指令，指定一个新世界并要求以非任务者身份进入。奖励高于常规，但失败会有实质惩罚。\n[要演]: 在下一轮开头把这份指令交到玩家手上，001 的语气要跟平时不一样。', '特派');
+              showToast('📡 管理局发来一条直派指令');
+              return true;
+            }
+
+            // B｜星币低于 200 且手上一条活都没有，穷到管理局看不下去
+            if (coins < 200 && !subs.length && round - Number(sp.brokeAt || -99) >= 12) {
+              sp.brokeAt = round;
+              addPending('[官方特派]\n[来源]: 管理局救济单\n[触发]: 星币低于 200 且手上没有任何支线\n[内容]: 一份低风险、报酬刚好够回血的杂活，001 会一边嫌弃一边丢过来。\n[要演]: 直接给玩家，别再拖。', '特派');
+              showToast('📡 穷成这样，管理局丢了份救济单');
+              return true;
+            }
+            return false;
+          }
+
+          function claimCommission(idx) {
+            const p = appState.player;
+            const item = p.subs[idx];
+            if (!item) return;
+            const st = String(item.status || '');
+            if (/已完成/.test(st)) {
+              showToast('⚠️ 这条支线已经领过奖了');
+              return;
+            }
+            if (!/可交付/.test(st)) {
+              showToast('⚠️ 这条还没到可交付状态，等剧情推进再说');
+              return;
+            }
+            const m = String(item.reward || '').match(/(\d+)/);
+            const gain = m ? Number(m[1]) : 0;
+            p.coins = String(coinsNum(p.coins) + gain);
+            item.status = '已完成';
+            item.stale = false;
+            uninjectQuestRisk(item.tag || '');
+            addPending('[交付委托]\n[内容]: ' + item.desc + '\n[报酬]: ' + gain + ' 星币\n[余额]: ' + p.coins + ' 星币');
+            saveState();
+            renderAllViews();
+            flashCoins();
+            showToast('💰 已结算：' + item.desc + ' ＋' + gain + ' 星币');
+          }
+
+          // ============================================================
+          // 5. 通用 UI 工具与直发/静默挂载引擎
+          // ============================================================
+          function showToast(msg) {
+            let toast = hostDoc.getElementById('st-wh-pixel-toast');
+            if (!toast) {
+              toast = hostDoc.createElement('div');
+              toast.id = 'st-wh-pixel-toast';
+              hostDoc.body.appendChild(toast);
+            }
+            const head = String(msg || '').trim().charAt(0);
+            // 消息自带表情就把麦穗让出来，别让"报错""星币变动"也顶着同一根麦穗
+            const hasEmoji = !!head && /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(head);
+            toast.innerHTML = '<span class="st-wh-toast-icon">' + (hasEmoji ? '' : '🌾') + '</span> <span></span>';
+            toast.querySelector('span:last-child').textContent = msg;
+            toast.classList.add('show');
+            if (toast._timer) clearTimeout(toast._timer);
+            if (toast._kill) clearTimeout(toast._kill);
+            toast._timer = setTimeout(function () {
+              toast.classList.remove('show');
+              // 收起动画走完就把节点从 DOM 里摘掉，页面上不留任何残骸
+              toast._kill = setTimeout(function () {
+                if (toast && toast.parentNode) toast.parentNode.removeChild(toast);
+              }, 360);
+            }, 2600);
+          }
+
+          function setSyncBusy(busy) {
+            appState._busy = !!busy;
+            const btn = hostDoc.getElementById('st-wh-btn-global-refresh');
+            if (btn) {
+              btn.classList.toggle('busy', !!busy);
+              btn.textContent = busy ? '⏳' : '🔄';
+            }
+          }
+
+          function fillChatInput(text, closeAfterFill) {
+            if (!text) return false;
+            let textarea = hostDoc.querySelector('#send_textarea')
+              || document.querySelector('#send_textarea')
+              || hostDoc.querySelector('textarea[placeholder]')
+              || document.querySelector('textarea');
+            if (textarea) {
+              try {
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+                if (setter) setter.call(textarea, text); else textarea.value = text;
+              } catch (e) { textarea.value = text; }
+              textarea.dispatchEvent(new Event('input', { bubbles: true }));
+              textarea.dispatchEvent(new Event('change', { bubbles: true }));
+              if (closeAfterFill) closeModal();
+              showToast('✨ 已填入输入框');
+              setTimeout(function () {
+                try { textarea.scrollIntoView({ behavior: 'smooth', block: 'center' }); textarea.focus(); } catch (e) {}
+              }, 80);
+              return true;
+            } else {
+              showToast('⚠️ 没找到输入框，已复制到剪贴板');
+              try { navigator.clipboard.writeText(text); } catch (e) {}
+              return false;
+            }
+          }
+
+          // 结算二次确认：第一次点变成警示态，4 秒内再点一次才真的发
+          function armSettle(btn, run) {
+            if (!btn) { run(); return; }
+            if (btn.dataset.armed === '1') {
+              btn.dataset.armed = '';
+              btn.classList.remove('armed');
+              if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+              run();
+              return;
+            }
+            btn.dataset.origHtml = btn.innerHTML;
+            btn.dataset.armed = '1';
+            btn.classList.add('armed');
+            btn.innerHTML = '⚠️ 再点一次确认结算';
+            setTimeout(function () {
+              if (btn.dataset.armed === '1') {
+                btn.dataset.armed = '';
+                btn.classList.remove('armed');
+                if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+              }
+            }, 4000);
+          }
+
+          // 一键自动发送消息并触发AI回复（无需碰输入框）
+          let _isInternalSending = false;
+          function sendAndTriggerAI(text, closeAfterSend, opts) {
+            if (!text) return;
+            opts = opts || {};
+            // 先只取不清：等确认这一条真的进了对话，再把面板变动划掉。发失败就原样留着。
+            const backup = Array.isArray(appState.pending) ? appState.pending.slice() : [];
+            const hasPending = backup.length > 0;
+            const pendingLine = (hasPending && !opts.noPending) ? buildPendingLine() : '';
+            const finalMsg = pendingLine ? (text + '\n' + pendingLine) : text;
+            let chatLenBefore = 0;
+            try { const _c = getSTContext(); chatLenBefore = (_c && Array.isArray(_c.chat)) ? _c.chat.length : 0; } catch (e) {}
+            const settlePending = function () {
+              let now = chatLenBefore;
+              try { const _c2 = getSTContext(); now = (_c2 && Array.isArray(_c2.chat)) ? _c2.chat.length : chatLenBefore; } catch (e) {}
+              const advanced = now > chatLenBefore;
+              if (hasPending) {
+                if (advanced) {
+                  appState.pending = [];
+                  saveState();
+                  renderAllViews();
+                } else {
+                  appState.pending = backup;
+                  saveState();
+                  renderAllViews();
+                  showToast('⚠ 这条没发出去，面板变动已放回来');
+                }
+              }
+              // 真的进了对话才认账：绑定标记、首穿标记都等这一步，别在点下去的一瞬间就写死
+              if (advanced && typeof opts.onSent === 'function') {
+                try { opts.onSent(); } catch (e) {}
+              }
+            };
+            setTimeout(settlePending, 1800);
+
+            if (closeAfterSend) closeModal();
+            showToast('🚀 指令已发送，正在召唤系统与剧情…');
+
+            _isInternalSending = true;
+
+            // 优先尝试写入 #send_textarea 并模拟点击酒馆发送按钮 #send_but（最稳妥、完美兼容酒馆正则与流式生成）
+            const textarea = hostDoc.querySelector('#send_textarea') || document.querySelector('#send_textarea');
+            const sendBtn = hostDoc.querySelector('#send_but') || document.querySelector('#send_but');
+
+            if (textarea && sendBtn) {
+              try {
+                // 只发面板这条指令，绝不把玩家打了一半的草稿一起带走；发完把草稿放回输入框
+                const existing = textarea.value ? textarea.value : '';
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+                const setV = function (v) {
+                  if (setter) setter.call(textarea, v); else textarea.value = v;
+                  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                };
+                setV(finalMsg);
+                textarea.dispatchEvent(new Event('change', { bubbles: true }));
+                setTimeout(function () {
+                  try {
+                    sendBtn.click();
+                  } catch (err) {}
+                  if (existing && existing.trim()) {
+                    // 只在酒馆真把输入框取走（变空）之后才放回草稿，免得草稿和面板指令一起被发出去
+                    setTimeout(function () {
+                      try {
+                        if (textarea.value === '') setV(existing);
+                      } catch (err) {}
+                    }, 600);
+                  }
+                  _isInternalSending = false;
+                }, 40);
+                return;
+              } catch (e) {}
+            }
+
+            // 备用方案：使用 TavernHelper.triggerSlash 或 SillyTavern.getContext().executeSlashCommands
+            try {
+              // 面板指令天生是多行的，斜杠命令会在第一个换行处断掉、只发出半条，
+              // 所以这条路只留给单行文本；多行一律退到"贴进输入框"，由玩家按发送。
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              const safeText = finalMsg.replace(/\|/g, '｜');
+              const singleLine = safeText.indexOf('\n') === -1;
+              if (singleLine && th && typeof th.triggerSlash === 'function') {
+                th.triggerSlash('/send ' + safeText + ' | /trigger');
+                _isInternalSending = false;
+                return;
+              }
+              const ctx = getSTContext();
+              if (singleLine && ctx && typeof ctx.executeSlashCommands === 'function') {
+                ctx.executeSlashCommands('/send ' + safeText + ' | /trigger');
+                _isInternalSending = false;
+                return;
+              }
+            } catch (e) {}
+
+            _isInternalSending = false;
+            fillChatInput(finalMsg, closeAfterSend);
+          }
+
+          // 后台静默挂载拦截器：当玩家在聊天框正常打字发送时，自动将后台 pending 状态静默附带到消息末尾一并发给AI
+          function flushPendingToInput(notify) {
+            if (_isInternalSending) return false;
+            if (!appState.pending || !appState.pending.length) return false;
+            const textarea = hostDoc.querySelector('#send_textarea') || document.querySelector('#send_textarea');
+            if (!textarea) return false;
+            const pendingLine = buildPendingLine();
+            if (!pendingLine) return false;
+            const curVal = textarea.value ? String(textarea.value).replace(/\s+$/, '') : '';
+            // 已经在框里了，别贴第二遍（但也不划掉：玩家可能正删掉重打）
+            if (curVal && curVal.indexOf(pendingLine) >= 0) return false;
+            const nextVal = curVal ? (curVal + '\n\n' + pendingLine) : pendingLine;
+            let ok = false;
+            try {
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+              if (setter) setter.call(textarea, nextVal); else textarea.value = nextVal;
+              textarea.dispatchEvent(new Event('input', { bubbles: true }));
+              textarea.dispatchEvent(new Event('change', { bubbles: true }));
+              ok = true;
+            } catch (e) {
+              try { textarea.value = nextVal; ok = true; } catch (e2) { ok = false; }
+            }
+            if (!ok) return false;
+            // 不在这儿清：贴进输入框不等于发出去，等真进对话了再由回合钩子划掉
+            if (notify) showToast('📥 面板变动已贴进输入框，直接发送即可');
+            return true;
+          }
+
+          function installSilentHook() {
+            onDoc('mousedown', function (e) {
+              const target = e.target && e.target.closest ? e.target.closest('#send_but') : null;
+              if (target) flushPendingToInput();
+            }, true);
+            onDoc('touchstart', function (e) {
+              const target = e.target && e.target.closest ? e.target.closest('#send_but') : null;
+              if (target) flushPendingToInput();
+            }, { capture: true, passive: true });
+            onDoc('keydown', function (e) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                if (e.target && e.target.id === 'send_textarea') {
+                  flushPendingToInput();
+                }
+              }
+            }, true);
+          }
+
+          function esc(s) {
+            return String(s === undefined || s === null ? '' : s)
+              .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+          }
+
+          // ============================================================
+          // 6. 样式
+          // ============================================================
+          function injectStyles() {
+            if (hostDoc.getElementById('st-wh-stardew-styles')) return;
+            const style = hostDoc.createElement('style');
+            style.id = 'st-wh-stardew-styles';
+            style.textContent = `
+              /* ===== 主题变量：紫（默认）／蓝／原版 ===== */
+              /* 中性色（底、边、字、木牌）三套一致，只有强调色与极淡的背景色跟着换 */
+              :root {
+                --wh-accent-bg: #EAE1F3;
+                --wh-accent-bg2: #D8CBE8;
+                --wh-accent-deep: #8C7BA8;
+                --wh-accent-lt: #C0AED6;
+                --wh-blue: #8FA8CE;
+                --wh-blue-deep: #46608A;
+                --wh-border: #C4A78F;
+                --wh-border-mute: #B49A93;
+                --wh-brown-mid: #A28168;
+                --wh-edge: #FFF8F0;
+                --wh-edge-brown: #C9AE94;
+                /* 不随主题变的暖色胶囊（气泡／徽章／槽底），取自 0.3.5 原始配色 */
+                --wh-chip-bg: #F5E4C2;
+                --wh-chip-bg-deep: #EFD9AE;
+                --wh-chip-bd: #D8C3A4;
+                --wh-chip-slot: #EEDCB4;
+                --wh-chip-gold-bg: #FFD98A;
+                --wh-chip-gold-bd: #C08A3E;
+                --wh-chip-gold-hi: #FFE299;
+                --wh-chip-gold-lo: #E5A952;
+                --wh-chip-warn-bg: #FBEBC4;
+                --wh-chip-warn-bd: #D6B36A;
+                --wh-fill: #E6DCF0;
+                --wh-fill-lt: #EFE8F6;
+                --wh-gold: #A98BB8;
+                --wh-gold-bg: #F0E8F6;
+                --wh-gold-deep: #7E6090;
+                --wh-gold-lt: #C9B8DE;
+                --wh-green: #A8C69A;
+                --wh-green-bg: #E4EEDD;
+                --wh-green-dark: #5A7551;
+                --wh-green-deep: #7FA173;
+                --wh-green-ink: #3F5B38;
+                --wh-ink: #4A382E;
+                --wh-ink2: #3B2D25;
+                --wh-paper: #FFFDF9;
+                --wh-pink: #E5AEB8;
+                --wh-pink-bg: #F5DDE1;
+                --wh-pink-deep: #C48BA6;
+                --wh-plum: #8E5B72;
+                --wh-red: #C9737F;
+                --wh-red-dark: #7E3D4A;
+                --wh-red-deep: #A85765;
+                --wh-red-ink: #5E2A33;
+                --wh-shell: #FDF7F0;
+                --wh-surface: #FBF3EA;
+                --wh-surface-hi: #F7E9E3;
+                --wh-surface-top: #EDE4EC;
+                --wh-text: #5C4A3F;
+                --wh-text-sub: #8A6B57;
+                --wh-text2: #6F594B;
+                --wh-tint: #F3EEF7;
+                --wh-tint2: #EDE6F2;
+                --wh-title-b: #6B5040;
+                --wh-wood: #A98363;
+              }
+              html[data-wh-theme="blue"],
+              #st-wh-modal-wrap[data-theme="blue"] {
+                --wh-accent-bg: #E3EDF4;
+                --wh-accent-bg2: #D6E2E9;
+                --wh-accent-deep: #7E97A8;
+                --wh-accent-lt: #A8BCC7;
+                --wh-blue: #8FA8CE;
+                --wh-blue-deep: #46608A;
+                --wh-border: #C4A78F;
+                --wh-border-mute: #B49A93;
+                --wh-brown-mid: #A28168;
+                --wh-edge: #FFF8F0;
+                --wh-edge-brown: #C9AE94;
+                --wh-fill: #E0EAF1;
+                --wh-fill-lt: #EAF2F7;
+                --wh-gold: #6E8FA6;
+                --wh-gold-bg: #E7F0F6;
+                --wh-gold-deep: #5F7E92;
+                --wh-gold-lt: #9FBACB;
+                --wh-green: #A8C69A;
+                --wh-green-bg: #E4EEDD;
+                --wh-green-dark: #5A7551;
+                --wh-green-deep: #7FA173;
+                --wh-green-ink: #3F5B38;
+                --wh-ink: #4A382E;
+                --wh-ink2: #3B2D25;
+                --wh-paper: #FFFDF9;
+                --wh-pink: #E5AEB8;
+                --wh-pink-bg: #F5DDE1;
+                --wh-pink-deep: #C48BA6;
+                --wh-plum: #8E5B72;
+                --wh-red: #C9737F;
+                --wh-red-dark: #7E3D4A;
+                --wh-red-deep: #A85765;
+                --wh-red-ink: #5E2A33;
+                --wh-shell: #FDF7F0;
+                --wh-surface: #FBF3EA;
+                --wh-surface-hi: #F2E7E8;
+                --wh-surface-top: #E2EAF2;
+                --wh-text: #5C4A3F;
+                --wh-text-sub: #8A6B57;
+                --wh-text2: #6F594B;
+                --wh-tint: #EFF4F7;
+                --wh-tint2: #E9F0F4;
+                --wh-title-b: #6B5040;
+                --wh-wood: #A98363;
+              }
+              html[data-wh-theme="classic"],
+              #st-wh-modal-wrap[data-theme="classic"] {
+                --wh-accent-bg: #FBEBC4;
+                --wh-accent-bg2: #FFE5A3;
+                --wh-accent-deep: #B25900;
+                --wh-accent-lt: #E6C280;
+                --wh-blue: #8FA8CE;
+                --wh-blue-deep: #46608A;
+                --wh-border: #C9AE85;
+                --wh-border-mute: #B79B78;
+                --wh-brown-mid: #8B5A2B;
+                --wh-edge: #FFFDF3;
+                --wh-edge-brown: #D8C3A4;
+                --wh-fill: #F5E2B8;
+                --wh-fill-lt: #F5E4C2;
+                --wh-gold: #BFA05C;
+                --wh-gold-bg: #F6E7C6;
+                --wh-gold-deep: #8A7340;
+                --wh-gold-lt: #E8C87A;
+                --wh-green: #9DBE84;
+                --wh-green-bg: #DFF0D5;
+                --wh-green-dark: #5A7551;
+                --wh-green-deep: #7FA173;
+                --wh-green-ink: #3F5B38;
+                --wh-ink: #3D1D06;
+                --wh-ink2: #3A2410;
+                --wh-paper: #FFFEF8;
+                --wh-pink: #D49A9A;
+                --wh-pink-bg: #F7DEDE;
+                --wh-pink-deep: #B47070;
+                --wh-plum: #8E5B72;
+                --wh-red: #A33A2B;
+                --wh-red-dark: #7E2A22;
+                --wh-red-deep: #8E2424;
+                --wh-red-ink: #5E1A14;
+                --wh-shell: #FDF5E0;
+                --wh-surface: #FFF8E7;
+                --wh-surface-hi: #FDF5E0;
+                --wh-surface-top: #FFF6E0;
+                --wh-text: #4A2408;
+                --wh-text-sub: #8C6239;
+                --wh-text2: #5A3312;
+                --wh-tint: #FFF3D1;
+                --wh-tint2: #FBEBC4;
+                --wh-title-b: #6E320C;
+                --wh-wood: #A85424;
+              }
+
+              wh_panel, .wh-hidden-data { display: none !important; }
+
+              .st-wh-name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+              .st-wh-name-line #st-wh-home-name { font-size: 17px; font-weight: bold; color: var(--wh-ink); letter-spacing: .5px; }
+              .st-wh-title-line { font-size: 11px; color: var(--wh-text2); margin-top: 5px; line-height: 1.5; }
+              .st-wh-k { display: inline-block; font-size: 10.5px; color: var(--wh-text2); background: var(--wh-chip-bg); border: 1px solid var(--wh-chip-bd); border-radius: 9px; padding: 1px 8px; margin-right: 8px; letter-spacing: .3px; min-width: 30px; text-align: center; white-space: nowrap; box-shadow: inset 0 1px 0 var(--wh-edge); }
+              .st-wh-cond-line { display: flex; align-items: center; margin-top: 6px; }
+              .st-wh-cond-chip { display: inline-block; font-size: 11px; border: 1px solid var(--wh-chip-bd); border-radius: 9px; padding: 1px 9px; letter-spacing: .5px; }
+              .st-wh-cond-chip.lv-ok { color: var(--wh-green-ink); background: var(--wh-green-bg); border-color: var(--wh-green); }
+              .st-wh-cond-chip.lv-warn { color: var(--wh-text); background: var(--wh-chip-warn-bg); border-color: var(--wh-chip-warn-bd); }
+              .st-wh-cond-chip.lv-bad { color: var(--wh-red-dark); background: var(--wh-pink-bg); border-color: var(--wh-pink); }
+              .st-wh-title-count { font-size: 10px; color: var(--wh-text2); margin-left: 5px; letter-spacing: .5px; }
+              .st-wh-npc-count { font-size: 11px; color: var(--wh-text2); margin: 0 0 8px 2px; letter-spacing: .5px; }
+              .st-wh-npc-card { display: flex; gap: 10px; align-items: flex-start; background: var(--wh-surface); border: 2px solid var(--wh-text2); border-radius: 5px; padding: 9px 11px; margin-bottom: 8px; box-shadow: inset 0 0 0 1px var(--wh-chip-bd); }
+              .st-wh-npc-card.gone { background: var(--wh-surface); border-color: var(--wh-border); opacity: .78; }
+              .st-wh-npc-ava { flex: 0 0 auto; width: 36px; height: 36px; border-radius: 4px; background: linear-gradient(180deg,var(--wh-chip-bg),var(--wh-brown-mid)); border: 2px solid var(--wh-ink); color: var(--wh-ink); font-weight: bold; font-size: 16px; display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; overflow: hidden; font-family: inherit; }
+              .st-wh-npc-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+              .st-wh-npc-main { flex: 1 1 auto; min-width: 0; }
+              .st-wh-npc-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+              .st-wh-npc-name { font-size: 14px; font-weight: bold; color: var(--wh-ink); }
+              .st-wh-npc-name.dead { text-decoration: line-through; opacity: .6; }
+              .st-wh-npc-rel { font-size: 10px; border-radius: 8px; padding: 1px 7px; border: 1px solid var(--wh-chip-bd); background: var(--wh-chip-bg); color: var(--wh-text2); }
+              .st-wh-npc-rel.rel-good { background: var(--wh-green-bg); border-color: var(--wh-green); color: var(--wh-green-ink); }
+              .st-wh-npc-rel.rel-warn { background: var(--wh-chip-warn-bg); border-color: var(--wh-chip-warn-bd); color: var(--wh-text); }
+              .st-wh-npc-rel.rel-bad { background: var(--wh-pink-bg); border-color: var(--wh-pink); color: var(--wh-red-dark); }
+              .st-wh-npc-here { font-size: 10px; color: var(--wh-green-ink); }
+              .st-wh-npc-gone { font-size: 10px; color: var(--wh-text2); }
+              .st-wh-npc-role { font-size: 11px; color: var(--wh-text2); margin-top: 3px; line-height: 1.5; }
+              .st-wh-npc-note { font-size: 12px; color: var(--wh-ink); margin-top: 4px; line-height: 1.6; }
+              .st-wh-npc-loc { font-size: 11px; color: var(--wh-text2); line-height: 1.5; padding-left: 7px; }
+              .st-wh-npc-note { font-size: 12px; color: var(--wh-ink); line-height: 1.6; margin-top: 2px; padding-left: 7px; border-left: 2px solid var(--wh-border); }
+              .st-wh-npc-lock-tip { font-size: 11px; line-height: 1.6; color: var(--wh-red-dark); background: var(--wh-surface); border: 1px dashed var(--wh-pink); border-radius: 4px; padding: 7px 9px; margin-bottom: 9px; }
+              .st-wh-npc-card.locked { background: var(--wh-surface); }
+              .st-wh-world-val { flex: 1 1 auto; min-width: 0; word-break: break-word; color: var(--wh-text); }
+              .st-wh-world-dot { margin: 0 6px; color: var(--wh-brown-mid); }
+              .st-wh-world-state { color: var(--wh-text2); }
+              .st-wh-line { display: flex; align-items: flex-start; font-size: 12px; line-height: 1.6; color: var(--wh-ink); margin-top: 6px; word-break: break-word; }
+              .st-wh-line .st-wh-k { margin-top: 2px; flex: 0 0 auto; }
+              .st-wh-desire-box { margin-top: 11px; background: var(--wh-surface); border: 1px solid var(--wh-brown-mid); border-left: 4px solid var(--wh-text2); border-radius: 4px; padding: 7px 10px 9px; }
+              .st-wh-desire-tag { display: inline-block; font-size: 10px; color: var(--wh-text); background: var(--wh-chip-gold-bg); border: 1px solid var(--wh-chip-gold-bd); border-radius: 3px; padding: 0 6px; letter-spacing: 1px; }
+              .st-wh-desire-text { margin-top: 6px; font-size: 13px; color: var(--wh-ink); line-height: 1.6; }
+              .st-wh-record-line { margin-top: 11px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+              .st-wh-npc-axis { margin: 5px 0 0; padding: 6px 0 0; border-top: 1px dashed var(--wh-chip-bd); }
+              .st-wh-npc-arow { display: flex; gap: 6px; font-size: 12px; line-height: 1.6; color: var(--wh-ink); margin-bottom: 2px; }
+              .st-wh-npc-arow b { flex: 0 0 26px; color: var(--wh-text-sub); font-weight: bold; }
+              .st-wh-npc-arow:last-child b { color: var(--wh-text2); }
+              .st-wh-npc-arow span { flex: 1 1 auto; min-width: 0; }
+              .st-wh-npc-foot { margin-top: 7px; }
+              .st-wh-npc-group { margin: 8px 0 4px; font-size: 11px; color: var(--wh-text2); letter-spacing: 1px; }
+              .st-wh-npc-group::before { content: '· '; }
+
+              /* 首页主线瘦条 */
+              .st-wh-mainline-strip { display: flex; gap: 8px; align-items: stretch; width: 100%; text-align: left; border: 1px solid var(--wh-brown-mid); border-radius: 5px; background: var(--wh-surface); padding: 7px 9px; margin-bottom: 8px; cursor: pointer; font-family: inherit; box-shadow: inset 0 0 0 1px var(--wh-chip-bd); }
+              .st-wh-mainline-strip:active { background: var(--wh-chip-bg); }
+              .st-wh-ml-icon { font-size: 15px; line-height: 1.3; flex: 0 0 auto; }
+              .st-wh-ml-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+              .st-wh-ml-title { font-size: 12px; font-weight: bold; color: var(--wh-ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+              .st-wh-ml-desc { font-size: 11px; color: var(--wh-text2); line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+              .st-wh-ml-side { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 2px; }
+              .st-wh-ml-reward { font-size: 11px; color: var(--wh-text2); font-weight: bold; white-space: nowrap; }
+              .st-wh-ml-go { font-size: 13px; color: var(--wh-brown-mid); line-height: 1; }
+              /* 世界概述卡头 */
+              .st-wh-lore-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; letter-spacing: 1px; color: var(--wh-text-sub); margin-bottom: 4px; }
+              /* 通用头像选择浮层 */
+              .st-wh-av-layer { position: fixed; inset: 0; z-index: 2147483660; background: rgba(35,18,4,.5); display: flex; align-items: center; justify-content: center; padding: 16px; }
+              .st-wh-av-pop { width: 100%; max-width: 330px; background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 6px; padding: 11px; box-shadow: 0 8px 26px rgba(0,0,0,.35); }
+              .st-wh-av-title { font-size: 12px; color: var(--wh-ink); font-weight: bold; margin-bottom: 8px; }
+              .st-wh-av-grid { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; max-height: 150px; overflow-y: auto; }
+              .st-wh-av-emoji { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--wh-surface); border: 1px solid var(--wh-fill); border-radius: 4px; cursor: pointer; padding: 0; font-family: inherit; }
+              .st-wh-av-emoji:active { background: var(--wh-fill); }
+              .st-wh-av-row { display: flex; gap: 6px; margin-top: 6px; }
+              .st-wh-av-row .st-wh-input { flex: 1 1 auto; min-width: 0; }
+              #st-wh-pixel-toast {
+                position: fixed; top: 24px; left: 50%; transform: translate(-50%, -160%);
+                opacity: 0; visibility: hidden;
+                z-index: 2147483647;
+                background: linear-gradient(180deg, var(--wh-chip-bg) 0%, var(--wh-border-mute) 100%);
+                border: 3px solid var(--wh-ink);
+                box-shadow: inset 0 0 0 2px var(--wh-text2), 0 6px 0 var(--wh-ink2), 0 8px 16px rgba(0,0,0,.45);
+                color: var(--wh-ink2); font-family: 'Courier New','Microsoft YaHei',monospace;
+                font-size: 14px; font-weight: bold; padding: 10px 20px; border-radius: 6px;
+                display: flex; align-items: center; gap: 8px;
+                transition: transform .3s cubic-bezier(.34,1.56,.64,1), opacity .22s ease;
+                pointer-events: none;
+                max-width: 86vw; box-sizing: border-box;
+              }
+              #st-wh-pixel-toast span:last-child { white-space: normal; text-align: left; line-height: 1.45; }
+              .st-wh-toast-icon { flex: 0 0 auto; font-size: 15px; line-height: 1; }
+              .st-wh-empty {
+                text-align: center; padding: 22px 12px; color: var(--wh-text-sub);
+                font-size: 12px; line-height: 1.7; opacity: .85;
+              }
+              .st-wh-pd-cmts {
+                margin-top: 6px; padding: 6px 2px 2px 8px;
+                border-left: 2px solid var(--wh-border-mute);
+                font-size: 11.5px; line-height: 1.6; color: var(--wh-text2);
+              }
+              .st-wh-pd-cmts > div + div { margin-top: 4px; }
+              #st-wh-pixel-toast.show { top: 24px; transform: translate(-50%, 0); opacity: 1; visibility: visible; }
+
+              #st-wh-float-ball {
+                position: fixed; z-index: 2147483640; width: 40px; height: 40px;
+                background: radial-gradient(circle at 32% 28%, var(--wh-chip-bg) 0%, var(--wh-chip-bg) 52%, var(--wh-brown-mid) 100%);
+                border: 2px solid var(--wh-ink);
+                box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 2px 0 var(--wh-ink2), 0 4px 10px rgba(0,0,0,.32);
+                border-radius: 50%; display: flex; align-items: center; justify-content: center;
+                cursor: grab; user-select: none; touch-action: none;
+                font-family: 'Courier New','Microsoft YaHei',monospace;
+                opacity: .42;
+                transform: translateX(var(--wh-hide-x, 0px));
+                transition: opacity .22s ease, transform .22s ease;
+              }
+              #st-wh-float-ball:hover,
+              #st-wh-float-ball.dragging,
+              #st-wh-float-ball.panel-open {
+                opacity: 1;
+                transform: translateX(0) scale(1.05);
+              }
+              #st-wh-float-ball:active { cursor: grabbing; transform: translateX(0) scale(.95); }
+              #st-wh-float-ball .ball-icon { font-size: 17px; line-height: 1; pointer-events: none; }
+              #st-wh-float-ball .ball-label { display: none; }
+
+              #st-wh-modal-wrap {
+                position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+                z-index: 2147483645; width: 840px; max-width: 95vw; height: 620px; max-height: 89vh;
+                background: var(--wh-shell); border: 3px solid var(--wh-text-sub);
+                box-shadow: inset 0 0 0 1px var(--wh-border), inset 0 2px 0 rgba(255,230,190,.35), 0 5px 16px rgba(60,25,0,.34);
+                border-radius: 8px; display: none; flex-direction: column;
+                font-family: 'Courier New','Microsoft YaHei',monospace; color: var(--wh-ink);
+                user-select: none; overflow: hidden;
+              }
+              #st-wh-modal-wrap.open { display: flex; }
+
+              .st-wh-titlebar { background: linear-gradient(180deg,var(--wh-wood) 0%,var(--wh-title-b) 100%); border-bottom: 3px solid var(--wh-title-b); box-shadow: inset 0 1px 0 var(--wh-edge-brown), 0 2px 0 rgba(90,70,58,.18); padding: 12px 13px; display: flex; align-items: center; gap: 8px; cursor: move; touch-action: none; color: var(--wh-edge); }
+              .st-wh-title-left { flex: 1; min-width: 0; display: flex; align-items: center; font-size: 16.5px; font-weight: bold; letter-spacing: .8px; text-shadow: 1px 1px 0 var(--wh-ink2); white-space: nowrap; overflow: hidden; }
+              .st-wh-title-right { flex-shrink: 0; display: flex; align-items: center; gap: 6px; }
+              .st-wh-burger-btn { flex-shrink: 0; width: 32px; height: 32px; background: transparent !important;
+                border: 2px solid var(--wh-ink) !important; border-radius: 5px; }
+              .st-wh-burger { display: flex; flex-direction: column; justify-content: center; gap: 3.5px; width: 15px; height: 15px; }
+              .st-wh-burger i { display: block; height: 2.4px; border-radius: 1.4px; background: var(--wh-edge); }
+              .st-wh-coin-pill { background: linear-gradient(180deg,var(--wh-edge),var(--wh-chip-bg)); border: 2px solid var(--wh-ink); border-radius: 6px; color: var(--wh-text2); text-shadow: none; padding: 3px 10px 3px 8px; font-size: 13px; font-weight: bold; white-space: nowrap; }
+              .st-wh-icon-btn { background: linear-gradient(180deg,var(--wh-edge),var(--wh-chip-bg)); border: 2px solid var(--wh-ink); color: var(--wh-text2); width: 26px; height: 26px; border-radius: 4px; cursor: pointer; flex-shrink: 0; font-weight: bold; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+              .st-wh-icon-btn:hover { background: var(--wh-chip-bg-deep); }
+              .st-wh-icon-btn.busy { animation: st-wh-spin 1s linear infinite; }
+              @keyframes st-wh-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+              .st-wh-close-btn { background: var(--wh-red); border: 2px solid var(--wh-ink); box-shadow: inset 0 2px 0 var(--wh-pink-bg); color: #FFF; width: 26px; height: 26px; border-radius: 4px; font-weight: bold; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+              .st-wh-close-btn:hover { background: var(--wh-pink); }
+
+              .st-wh-body { display: flex; flex: 1; overflow: hidden; background: var(--wh-shell); margin: 4px; border: 1px solid var(--wh-fill); box-shadow: inset 0 1px 0 #FFFFFF, inset 0 0 14px rgba(150,120,110,.05); border-radius: 4px; }
+
+              .st-wh-main-col { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+              .st-wh-content { background: linear-gradient(180deg,var(--wh-surface-top) 0%,var(--wh-surface-hi) 55%,var(--wh-surface) 100%); flex: 1; padding: 9px 14px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+              .st-wh-pane { display: none; flex-direction: column; gap: 12px; }
+              .st-wh-pane.active { display: flex; }
+
+              .st-wh-page-header { display: flex; justify-content: space-between; align-items: center; padding: 0 0 7px; gap: 8px;
+                border-bottom: 2px dotted var(--wh-chip-bd); }
+              .st-wh-page-title { font-size: 17px; font-weight: bold; color: var(--wh-ink); position: relative; padding-left: 11px; letter-spacing: .3px; }
+              .st-wh-page-title::before { content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+                width: 4px; height: 15px; border-radius: 2px;
+                background: linear-gradient(180deg,var(--wh-border),var(--wh-text2)); box-shadow: inset 0 1px 0 var(--wh-fill); }
+
+              .st-wh-back-btn {
+                background: var(--wh-brown-mid); border: 2px solid var(--wh-ink); color: var(--wh-ink2);
+                padding: 4px 10px; font-size: 12px; font-weight: bold; border-radius: 4px; cursor: pointer; white-space: nowrap;
+              }
+              .st-wh-back-btn:hover { background: var(--wh-fill); }
+
+              .st-wh-profile-card {
+                background: linear-gradient(180deg,var(--wh-surface),var(--wh-surface)); border: 2px solid var(--wh-text);
+                box-shadow: inset 0 1px 0 var(--wh-edge), inset 0 0 0 2px var(--wh-border), 0 2px 4px rgba(90,58,22,.1);
+                padding: 12px; border-radius: 4px; display: flex; flex-direction: column; gap: 8px;
+              }
+              .st-wh-profile-top { display: flex; align-items: center; gap: 10px; }
+              .st-wh-rank {
+                display: inline-block; min-width: 14px; text-align: center; font-weight: bold; font-size: 11px;
+                padding: 0 4px; border: 1px solid var(--wh-ink); border-radius: 3px; color: var(--wh-ink2); background: var(--wh-border);
+                line-height: 1.5;
+              }
+              .st-wh-rank.r-S { background: var(--wh-border); border-color: var(--wh-text); }
+              .st-wh-rank.r-A { background: var(--wh-tint2); border-color: var(--wh-blue-deep); }
+              .st-wh-rank.r-B { background: var(--wh-green-bg); border-color: var(--wh-green-ink); }
+              .st-wh-rank.r-C { background: var(--wh-chip-bg); border-color: var(--wh-text2); }
+              .st-wh-cleared-note { color: var(--wh-text); font-size: 12px; margin-top: 2px; line-height: 1.5; font-weight: normal; }
+              .st-wh-avatar-box {
+                width: 42px; height: 42px; background: var(--wh-border); border: 2px solid var(--wh-ink); border-radius: 5px;
+                display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0;
+                box-shadow: inset 0 1px 3px rgba(0,0,0,.2); cursor: pointer; overflow: hidden;
+              }
+              .st-wh-avatar-box:hover { filter: brightness(1.06); }
+              .st-wh-avatar-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+              .st-wh-avatar-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+              .st-wh-mode-tag{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;font-size:11px;line-height:1.7;background:var(--wh-chip-bg);color:var(--wh-text);border:1px solid var(--wh-chip-bd);vertical-align:middle;font-weight:400;letter-spacing:0;}
+              .st-wh-profile-name{ font-size: 15px; font-weight: bold; color: var(--wh-ink2); overflow-wrap: anywhere; }
+              .st-wh-avatar-picker {
+                background: var(--wh-fill); border: 2px solid var(--wh-text); border-radius: 4px;
+                padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+              }
+              .st-wh-avatar-picker .emoji-btn {
+                width: 34px; height: 34px; font-size: 18px; line-height: 1;
+                background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 4px; cursor: pointer;
+              }
+              .st-wh-avatar-picker .emoji-btn:hover { background: var(--wh-fill); }
+              .st-wh-profile-info { flex: 1; font-size: 13px; line-height: 1.7; }
+              .st-wh-ico { font-weight: 400; color: var(--wh-ink); }
+
+              /* v0.3.0 九宫格导航 */
+              .st-wh-navmask { position: absolute; inset: 0; background: rgba(40,20,5,.42); display: none; z-index: 30; }
+              .st-wh-navmask.open { display: block; }
+              .st-wh-navgrid { position: absolute; left: 8px; right: 8px; top: 54px; display: none;
+                grid-template-columns: repeat(3,1fr); gap: 7px; padding: 9px; background: var(--wh-surface);
+                border: 3px solid var(--wh-ink); border-radius: 6px; box-shadow: 0 8px 20px rgba(40,20,5,.42); z-index: 31; }
+              .st-wh-navgrid.open { display: grid; }
+              .st-wh-navcell { background: linear-gradient(180deg,var(--wh-edge),var(--wh-fill)); box-shadow: inset 0 1px 0 var(--wh-edge), 0 2px 0 var(--wh-border); border: 2px solid var(--wh-text2);
+                border-radius: 5px; padding: 10px 3px; font-size: 12px; font-weight: 700; color: var(--wh-ink);
+                cursor: pointer; font-family: inherit; text-align: center; }
+              .st-wh-navcell.on { background: linear-gradient(180deg,var(--wh-fill),var(--wh-brown-mid)); border-color: var(--wh-ink); color: var(--wh-ink); }
+              .st-wh-navcell .ci { display: block; font-size: 12px; color: var(--wh-text2); margin-bottom: 3px; font-weight: 400; }
+              .st-wh-navcell.on .ci { color: var(--wh-text); }
+
+              /* v0.3.0 局内论坛 */
+              .st-wh-forum-tools { display: flex; gap: 6px; margin-bottom: 9px; flex-wrap: wrap; }
+              .st-wh-forum-tools .st-wh-mini-btn, .st-wh-forum-post .st-wh-mini-btn {
+                background: linear-gradient(180deg,var(--wh-edge),var(--wh-fill)); border: 2px solid var(--wh-text2); color: var(--wh-ink); }
+              .st-wh-forum-post { background: linear-gradient(180deg,var(--wh-surface),var(--wh-surface)); border: 2px solid var(--wh-text2); border-radius: 5px;
+                padding: 9px 10px; margin-bottom: 8px; box-shadow: inset 0 1px 0 var(--wh-edge), inset 0 0 0 1px var(--wh-fill), 0 2px 3px rgba(90,58,22,.08); }
+              .st-wh-fp-head { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--wh-text-sub); }
+              .st-wh-fp-tag { background: var(--wh-chip-bg); border: 1px solid var(--wh-chip-bd); border-radius: 7px; padding: 0 6px; color: var(--wh-text2); }
+              .st-wh-fp-title { font-size: 13px; font-weight: bold; color: var(--wh-ink); margin: 4px 0 3px; }
+              .st-wh-fp-body { font-size: 12px; color: var(--wh-ink); line-height: 1.55; white-space: pre-wrap; }
+              .st-wh-fp-foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--wh-text-sub); }
+              .st-wh-fp-reply { font-size: 11.5px; color: var(--wh-text); background: var(--wh-surface); border-left: 2px solid var(--wh-fill);
+                padding: 3px 7px; margin-top: 4px; border-radius: 0 3px 3px 0; line-height: 1.5; }
+              .st-wh-fp-input { display: flex; gap: 5px; margin-top: 6px; }
+              .st-wh-fp-input input { flex: 1; min-width: 0; font-size: 11.5px; padding: 4px 7px; font-family: inherit;
+                border: 1px solid var(--wh-border); border-radius: 4px; background: var(--wh-edge); color: var(--wh-ink); }
+
+              /* v0.4.0 面板内「此刻可做」 */
+              .st-wh-choice-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+              .st-wh-choice-btn { display: flex; align-items: flex-start; gap: 7px; width: 100%; box-sizing: border-box;
+                background: var(--wh-surface); border: 2px solid var(--wh-text2); border-radius: 5px; padding: 7px 10px;
+                font-size: 12px; color: var(--wh-ink); text-align: left; cursor: pointer;
+                box-shadow: 0 2px 0 var(--wh-border); font-family: inherit; line-height: 1.45; }
+              .st-wh-choice-btn:active { transform: translateY(1px); box-shadow: 0 1px 0 var(--wh-border); }
+              .st-wh-choice-btn .ca { font-weight: bold; color: var(--wh-text); flex: 0 0 auto; }
+              .st-wh-choice-btn .cd { color: var(--wh-text2); }
+              .st-wh-choice-strip.empty { opacity: .6; cursor: default; }
+              .st-wh-choice-strip .st-wh-ml-go { display: inline-block; transition: transform .15s; }
+
+              .st-wh-vit { margin: 8px 0 6px; }
+              .st-wh-vit-row { display: flex; align-items: center; gap: 5px; margin-bottom: 6px; }
+              .st-wh-vit-label { width: 54px; flex-shrink: 0; font-size: 12px; color: var(--wh-ink); white-space: nowrap; }
+              .st-wh-ico { display: inline-block; width: 13px; text-align: center; font-size: 12px; line-height: 1; }
+              .st-wh-ico.hp { font-size: 11px; }
+              .st-wh-ico.sp { font-size: 12.5px; }
+              .st-wh-vit-bar { position: relative; flex: 1; min-width: 0; height: 16px; background: var(--wh-chip-slot); border: 1px solid var(--wh-text2); border-radius: 8px; overflow: hidden; }
+              .st-wh-vit-bar i { display: block; height: 100%; width: 100%; transition: width .25s; background: linear-gradient(90deg, var(--wh-red-deep), var(--wh-pink)); }
+              .st-wh-vit-bar i.sp { background: linear-gradient(90deg, var(--wh-blue-deep), var(--wh-blue)); }
+              .st-wh-vit-bar i.low { background: linear-gradient(90deg, var(--wh-red-ink), var(--wh-red-deep)); }
+              .st-wh-main-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+              .st-wh-main-num { flex-shrink: 0; font-size: 12px; font-weight: bold; color: var(--wh-text); }
+              .st-wh-main-bar { position: relative; height: 12px; margin-top: 6px; background: var(--wh-chip-slot); border: 1px solid var(--wh-text2); border-radius: 6px; overflow: hidden; }
+              .st-wh-main-bar i { display: block; height: 100%; width: 0%; transition: width .3s; background: linear-gradient(90deg, var(--wh-wood), var(--wh-accent-bg2)); }
+              .st-wh-vit-num { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); font-size: 10px; font-weight: bold; color: var(--wh-surface); letter-spacing: .2px; white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; text-shadow: -1px 0 0 rgba(58,26,4,.95), 1px 0 0 rgba(58,26,4,.95), 0 -1px 0 rgba(58,26,4,.95), 0 1px 0 rgba(58,26,4,.95), 0 2px 2px rgba(40,18,0,.5); }
+              .st-wh-vit-cond { font-size: 12px; color: var(--wh-ink); }
+              .st-wh-vit-bar i.hit { animation: whHit .5s ease; }
+              @keyframes whHit { 0% { filter: brightness(1.9); } 100% { filter: none; } }
+
+              .st-wh-pending { display: flex; align-items: center; gap: 8px; margin: 6px 14px 0; padding: 6px 10px;
+                background: var(--wh-surface); border: 2px solid var(--wh-text-sub); border-left-width: 6px; border-radius: 4px; font-size: 12px; color: var(--wh-ink); }
+              .st-wh-pending span { flex: 1; }
+              .st-wh-pending button { background: var(--wh-text); color: var(--wh-surface); border: none; border-radius: 3px; padding: 4px 10px; font-size: 11px; cursor: pointer; font-weight: bold; }
+              .st-wh-pending button:hover { filter: brightness(1.1); }
+              .st-wh-sync-bad { border-left-color: #B4564B; background: #F7E9E6; color: #7A2E24; cursor: pointer; }
+              .st-wh-sync-bad span { font-weight: bold; }
+
+              .st-wh-item-btn .buy-hint { color: var(--wh-text2); font-size: 11px; }
+              .st-wh-quest-card.diff-easy { border-left: 6px solid var(--wh-green-dark); }
+              .st-wh-quest-card.diff-mid { border-left: 6px solid var(--wh-text2); }
+              .st-wh-quest-card.diff-hard { border-left: 6px solid var(--wh-red-deep); }
+              #st-wh-top-coins.flash { animation: whCoin .6s ease; }
+              @keyframes whCoin { 0% { transform: scale(1.18); color: var(--wh-border); } 100% { transform: scale(1); } }
+              .st-wh-badge { display: inline-block; background: var(--wh-text); color: var(--wh-surface); padding: 1px 8px; border-radius: 3px; font-size: 11px; margin-left: 6px; }
+
+              /* 通关纪念册抽屉 */
+              .st-wh-album-toggle {
+                background: var(--wh-fill); border: 2px solid var(--wh-text); color: var(--wh-ink);
+                padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: bold;
+                cursor: pointer; vertical-align: middle;
+              }
+              .st-wh-album-toggle:hover { background: var(--wh-fill); }
+              .st-wh-album-box {
+                background: var(--wh-fill); border: 2px solid var(--wh-text); border-radius: 6px;
+                padding: 10px; margin-top: 6px; display: none; flex-direction: column; gap: 8px;
+              }
+              .st-wh-album-box.open { display: flex; }
+              .st-wh-album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+              .st-wh-album-card {
+                background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 5px; padding: 9px 11px;
+                box-shadow: inset 0 0 0 1px var(--wh-border), 0 2px 0 var(--wh-ink); display: flex; flex-direction: column; gap: 5px;
+              }
+              .st-wh-album-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: bold; font-size: 13px; color: var(--wh-ink2); }
+              .st-wh-album-title-pill {
+                align-self: flex-start; background: linear-gradient(180deg,var(--wh-chip-gold-hi),var(--wh-chip-gold-lo));
+                border: 1px solid var(--wh-text); color: var(--wh-ink2); padding: 1px 8px; border-radius: 999px;
+                font-size: 11px; font-weight: bold;
+              }
+
+              /* ---- 印章纪念册 ---- */
+              .st-wh-seal-count { font-size: 11.5px; color: var(--wh-text2); margin-bottom: 7px; letter-spacing: .5px; }
+              .st-wh-seal-grid { display: grid; grid-template-columns: 1fr; gap: 9px; }
+              .st-wh-seal-card {
+                display: flex; gap: 10px; align-items: center;
+                background: linear-gradient(180deg,var(--wh-edge),var(--wh-fill)); border: 2px solid var(--wh-text); border-radius: 6px;
+                padding: 10px 11px; box-shadow: inset 0 0 0 1px var(--wh-border), 0 2px 0 var(--wh-ink);
+              }
+              .st-wh-seal {
+                flex: 0 0 auto; width: 52px; height: 52px; border-radius: 50%; border: 2.5px solid var(--wh-red-deep);
+                display: flex; flex-direction: column; align-items: center; justify-content: center;
+                transform: rotate(-7deg); background: radial-gradient(circle at 35% 30%, var(--wh-surface), var(--wh-fill));
+                box-shadow: inset 0 0 0 3px var(--wh-surface), 0 1px 2px rgba(74,37,17,.25);
+              }
+              .st-wh-seal span { font-size: 23px; font-weight: bold; line-height: 1; color: var(--wh-red-deep); font-family: Georgia, serif; }
+              .st-wh-seal i { font-size: 8px; font-style: normal; color: var(--wh-red); letter-spacing: 1px; margin-top: 1px; }
+              .st-wh-seal.r-S { border-color: var(--wh-gold); } .st-wh-seal.r-S span { color: var(--wh-gold); } .st-wh-seal.r-S i { color: var(--wh-gold-lt); }
+              .st-wh-seal.r-B { border-color: var(--wh-gold-deep); } .st-wh-seal.r-B span { color: var(--wh-gold-deep); } .st-wh-seal.r-B i { color: var(--wh-gold); }
+              .st-wh-seal.r-C { border-color: var(--wh-text2); } .st-wh-seal.r-C span { color: var(--wh-text); } .st-wh-seal.r-C i { color: var(--wh-text-sub); }
+              .st-wh-seal.r-none { border-style: dashed; border-color: var(--wh-border); background: none; box-shadow: none; opacity: .75; }
+              .st-wh-seal.r-none span { color: var(--wh-brown-mid); font-size: 18px; } .st-wh-seal.r-none i { color: var(--wh-brown-mid); }
+              .st-wh-seal-empty { display: flex; gap: 11px; align-items: center; }
+              .st-wh-seal-body { flex: 1; min-width: 0; }
+              .st-wh-seal-world { font-size: 13px; font-weight: bold; color: var(--wh-ink2); }
+              .st-wh-seal-title { font-size: 11px; color: var(--wh-text2); margin-top: 2px; }
+              .st-wh-seal-note { font-size: 11.5px; color: var(--wh-ink); line-height: 1.6; margin-top: 3px; }
+
+              /* ---- 快穿局排行榜 ---- */
+              .st-wh-rank-unlisted { font-size: 9.5px; color: var(--wh-text-sub); text-align: center; letter-spacing: 4px; margin: 8px 0 5px; }
+              .st-wh-rank-gap { text-align: center; font-size: 10px; color: var(--wh-brown-mid); letter-spacing: 2px; padding: 3px 0 5px; }
+              .st-wh-rank-note { font-size: 10.5px; color: var(--wh-text-sub); margin-bottom: 6px; line-height: 1.5; }
+              .st-wh-rank-row {
+                display: flex; align-items: center; gap: 7px; padding: 5px 7px; border-radius: 5px;
+                background: var(--wh-edge); border: 1px solid var(--wh-fill); margin-bottom: 4px;
+              }
+              .st-wh-rank-row.me { background: var(--wh-fill); border-color: var(--wh-brown-mid); }
+              .st-wh-medal {
+                flex: 0 0 auto; width: 19px; height: 19px; border-radius: 50%; display: flex; align-items: center;
+                justify-content: center; font-size: 10.5px; font-weight: bold; color: #fff;
+              }
+              .st-wh-medal.m1 { background: linear-gradient(180deg,var(--wh-border),var(--wh-text-sub)); }
+              .st-wh-medal.m2 { background: linear-gradient(180deg,var(--wh-chip-bg),var(--wh-border-mute)); }
+              .st-wh-medal.m3 { background: linear-gradient(180deg,var(--wh-border),var(--wh-text-sub)); }
+              .st-wh-rank-no { flex: 0 0 auto; width: 19px; text-align: center; font-size: 10.5px; color: var(--wh-text-sub); }
+              .st-wh-rank-id { flex: 0 0 auto; font-size: 9.5px; color: var(--wh-text-sub); background: var(--wh-chip-bg); border-radius: 3px; padding: 0 3px; }
+              .st-wh-rank-name { flex: 1; min-width: 0; font-size: 12px; color: var(--wh-ink2); display: flex; align-items: baseline; gap: 5px; overflow: hidden; }
+              .st-wh-rank-title { font-size: 9.5px; color: var(--wh-text-sub); white-space: nowrap; }
+              .st-wh-rank-coin { flex: 0 0 auto; font-size: 11.5px; color: var(--wh-text2); font-weight: bold; }
+
+              /* ---- 帖子详情层 ---- */
+              .st-wh-post-layer {
+                position: absolute; inset: 0; z-index: 40; display: none; flex-direction: column;
+                background: linear-gradient(180deg,var(--wh-surface),var(--wh-fill));
+              }
+              .st-wh-post-layer.open { display: flex; }
+              .st-wh-pd-head {
+                display: flex; align-items: center; gap: 8px; padding: 9px 11px;
+                background: linear-gradient(180deg,var(--wh-fill),var(--wh-fill)); border-bottom: 2px solid var(--wh-text-sub);
+              }
+              .st-wh-pd-author { font-size: 11px; color: var(--wh-text2); }
+              .st-wh-pd-scroll {
+                flex: 1; overflow-y: auto; padding: 11px;
+                -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+              }
+              .st-wh-pd-loading {
+                display: flex; align-items: center; gap: 4px; padding: 8px 9px;
+                font-size: 11px; color: var(--wh-text-sub); background: var(--wh-surface); border: 1px dashed var(--wh-fill); border-radius: 5px;
+              }
+              .st-wh-pd-loading i {
+                width: 4px; height: 4px; border-radius: 50%; background: var(--wh-brown-mid);
+                animation: st-wh-blink 1.1s infinite ease-in-out;
+              }
+              .st-wh-pd-loading i:nth-child(2) { animation-delay: .18s; }
+              .st-wh-pd-loading i:nth-child(3) { animation-delay: .36s; }
+              @keyframes st-wh-blink { 0%,80%,100% { opacity: .25; } 40% { opacity: 1; } }
+              .st-wh-pd-title { font-size: 15px; font-weight: bold; color: var(--wh-ink2); line-height: 1.5; }
+              .st-wh-pd-text { font-size: 12.5px; color: var(--wh-ink); line-height: 1.8; margin-top: 8px; white-space: pre-wrap; }
+              .st-wh-pd-meta { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-bottom: 9px; border-bottom: 2px dotted var(--wh-chip-bd); font-size: 11px; color: var(--wh-text-sub); }
+              .st-wh-pd-like {
+                font-family: inherit; font-size: 11.5px; color: var(--wh-red-deep); background: var(--wh-surface);
+                border: 1px solid var(--wh-fill); border-radius: 999px; padding: 2px 10px; cursor: pointer;
+              }
+              .st-wh-pd-sec { font-size: 11px; font-weight: bold; color: var(--wh-text2); margin: 11px 0 7px; letter-spacing: 1px; }
+              .st-wh-pd-cmt-row { background: var(--wh-edge); border: 1px solid var(--wh-fill); border-radius: 5px; padding: 7px 9px; margin-bottom: 6px; }
+              .st-wh-pd-cmt-row.mine { background: var(--wh-fill); border-color: var(--wh-brown-mid); }
+              .st-wh-pd-cmt-head { font-size: 10px; color: var(--wh-text-sub); margin-bottom: 2px; }
+              .st-wh-pd-cmt-text { font-size: 12px; color: var(--wh-ink); line-height: 1.65; }
+              .st-wh-pd-foot {
+                display: flex; gap: 7px; align-items: center; padding: 9px 10px;
+                background: var(--wh-fill); border-top: 2px solid var(--wh-text-sub);
+              }
+              .st-wh-pd-foot input {
+                flex: 1; min-width: 0; font-family: inherit; font-size: 12px; padding: 7px 9px;
+                border: 1px solid var(--wh-border); border-radius: 5px; background: var(--wh-edge); color: var(--wh-ink);
+              }
+              .st-wh-atme-dot { margin-left: auto; font-size: 9.5px; color: var(--wh-text2); background: var(--wh-chip-bg); border: 1px solid var(--wh-chip-bd); border-radius: 999px; padding: 0 6px; }
+
+              .st-wh-forum-err {
+                background: var(--wh-surface); border: 1px solid var(--wh-brown-mid); border-left: 4px solid var(--wh-red-deep);
+                border-radius: 4px; color: var(--wh-red-dark); font-size: 11.5px; line-height: 1.6;
+                padding: 7px 9px; margin-bottom: 8px;
+              }
+
+              /* ---- 论坛 @ ---- */
+              .st-wh-mention { color: var(--wh-text2); font-weight: bold; background: var(--wh-surface); border-radius: 3px; padding: 0 2px; }
+              .st-wh-atbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 5px; }
+              .st-wh-atlabel { font-size: 10.5px; color: var(--wh-text-sub); margin-right: 1px; }
+              .st-wh-atchip {
+                font-family: inherit; font-size: 10.5px; color: var(--wh-text2); background: var(--wh-chip-bg); border: 1px solid var(--wh-chip-bd); border-radius: 999px; padding: 1px 7px; cursor: pointer;
+              }
+              .st-wh-atchip:active { background: var(--wh-chip-bg-deep); }
+
+              .st-wh-hero-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+              .st-wh-hero-btn {
+                background: linear-gradient(180deg,var(--wh-edge) 0%,var(--wh-fill-lt) 100%);
+                border: 2px solid var(--wh-border); box-shadow: inset 0 2px 0 #FFFFFF, 0 3px 0 var(--wh-border);
+                color: var(--wh-text); padding: 8px 10px; border-radius: 4px; font-size: 13px; font-weight: bold;
+                cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; transition: all .1s;
+              }
+              .st-wh-hero-btn:hover { filter: brightness(1.06); transform: translateY(1px); }
+              .st-wh-hero-btn.danger { background: linear-gradient(180deg,var(--wh-pink-bg) 0%,var(--wh-pink) 100%); }
+              .st-wh-hero-btn span.sub { font-size: 11px; font-weight: normal; color: var(--wh-ink); }
+
+              .st-wh-sec-label { background: var(--wh-text); color: var(--wh-surface); padding: 4px 10px; font-size: 12px; font-weight: bold; border-radius: 3px; display: inline-block; align-self: flex-start; }
+              .st-wh-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 8px; }
+
+              /* 原作类型：4-4-3 十一格 */
+              .st-wh-grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+              .st-wh-gbtn {
+                background: var(--wh-edge); border: 2px solid var(--wh-border); box-shadow: inset 0 -2px 0 var(--wh-fill), 0 2px 0 var(--wh-border);
+                color: var(--wh-text); padding: 4px 1px; font-size: 10.5px; line-height: 1.2; text-align: center;
+                cursor: pointer; border-radius: 4px; min-height: 42px;
+                display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+                white-space: nowrap; transition: all .1s;
+              }
+              .st-wh-gbtn span:first-child { font-size: 13px; line-height: 1; }
+              .st-wh-gbtn.on { background: var(--wh-accent-bg2); border-color: var(--wh-accent-deep); box-shadow: inset 0 -2px 0 var(--wh-accent-lt), 0 2px 0 var(--wh-accent-deep); color: var(--wh-ink2); font-weight: bold; }
+              .st-wh-gbtn:active { transform: translateY(1px); }
+              .st-wh-grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+
+              .st-wh-item-btn {
+                background: var(--wh-edge); border: 2px solid var(--wh-border); box-shadow: inset 0 -2px 0 var(--wh-fill), 0 2px 0 var(--wh-border);
+                color: var(--wh-text); padding: 8px 10px; font-size: 12px; text-align: left; cursor: pointer;
+                border-radius: 4px; transition: all .1s; display: flex; flex-direction: column; gap: 3px;
+              }
+              .st-wh-item-btn:hover { background: var(--wh-fill); }
+              .st-wh-item-btn.selected { background: var(--wh-accent-bg2); color: var(--wh-ink2); border-color: var(--wh-accent-deep); box-shadow: inset 0 2px 4px rgba(110,90,130,.18); }
+              .st-wh-item-btn .tag { font-size: 10px; opacity: .8; }
+
+              .st-wh-composer { background: var(--wh-surface); border: 2px solid var(--wh-border); padding: 10px; border-radius: 4px; margin-top: auto; display: flex; flex-direction: column; gap: 8px; box-shadow: inset 0 1px 0 #FFFFFF; }
+              .st-wh-input, .st-wh-textarea {
+                width: 100%; box-sizing: border-box; background: var(--wh-paper); border: 2px solid var(--wh-border);
+                padding: 7px 10px; font-family: inherit; font-size: 12px; color: var(--wh-ink2); border-radius: 3px;
+              }
+              .st-wh-submit-btn {
+                white-space: nowrap;
+                background: linear-gradient(180deg,var(--wh-accent-bg) 0%,var(--wh-accent-lt) 100%);
+                border: 2px solid var(--wh-accent-deep); box-shadow: inset 0 2px 0 var(--wh-tint), 0 3px 0 var(--wh-accent-deep);
+                color: var(--wh-ink2); padding: 8px 10px; font-size: 12.5px; font-weight: bold; border-radius: 4px; cursor: pointer; text-align: center;
+              }
+              .st-wh-submit-btn:hover { filter: brightness(1.08); }
+              .st-wh-submit-btn:active { transform: translateY(2px); box-shadow: none; }
+
+              .st-wh-card { background: linear-gradient(180deg,var(--wh-paper),var(--wh-surface)); box-shadow: inset 0 1px 0 #FFFFFF, 0 1px 2px rgba(120,95,80,.08); border: 2px solid var(--wh-border); border-left: 6px solid var(--wh-accent-lt); padding: 10px 12px; border-radius: 4px; font-size: 12px; line-height: 1.65; }
+
+              .st-wh-quest-card { background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 4px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+              .st-wh-quest-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+              .st-wh-quest-title { font-weight: bold; font-size: 13px; color: var(--wh-ink2); }
+              .st-wh-quest-meta { font-size: 11px; color: var(--wh-text); display: flex; gap: 10px; flex-wrap: wrap; }
+              .st-wh-mini-btn {
+                background: var(--wh-green-deep); border: 2px solid var(--wh-green-ink); color: #FFF; font-weight: bold;
+                font-size: 11px; padding: 3px 8px; border-radius: 3px; cursor: pointer; white-space: nowrap;
+                box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 1px 0 rgba(0,0,0,.2);
+              }
+              .st-wh-mini-btn:hover { filter: brightness(1.08); }
+              .st-wh-mini-btn.armed, .st-wh-back-btn.armed, .st-wh-hero-btn.armed { outline: 3px solid var(--wh-red-deep); outline-offset: 2px; animation: whArm .5s ease infinite alternate; }
+              @keyframes whArm { from { filter: brightness(1); } to { filter: brightness(1.12); } }
+              .st-wh-mini-btn.gray { background: var(--wh-brown-mid); border-color: var(--wh-text2); }
+              .st-wh-mini-btn.red { background: var(--wh-red); border-color: var(--wh-red-dark); }
+              .st-wh-mini-btn.amber { background: var(--wh-text-sub); border-color: var(--wh-ink); }
+              .st-wh-mini-btn.box { background: var(--wh-pink-deep); border-color: var(--wh-plum); }
+
+              .st-wh-bag-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+              .st-wh-bag-slot {
+                background: var(--wh-border); border: 2px solid var(--wh-ink); box-shadow: inset 0 2px 4px rgba(0,0,0,.2);
+                min-height: 54px; padding: 8px; font-size: 12px; font-weight: bold;
+                display: flex; flex-direction: column; align-items: center; justify-content: center;
+                text-align: center; cursor: pointer; border-radius: 4px;
+              }
+              .st-wh-bag-slot:hover { background: var(--wh-fill); }
+              .st-wh-bag-slot.selected { background: var(--wh-surface); border: 3px solid var(--wh-text2); }
+              .st-wh-bag-slot.limited { background: var(--wh-fill); }
+
+              .st-wh-lock {
+                background: var(--wh-fill); border: 2px dashed var(--wh-text2); border-radius: 4px;
+                padding: 12px; text-align: center; font-size: 12px;
+                font-weight: bold; color: var(--wh-text); line-height: 1.7;
+              }
+              .st-wh-locked { opacity: .4; pointer-events: none; filter: grayscale(.55); }
+
+              .st-wh-settings-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; background: var(--wh-fill); border: 2px solid var(--wh-text); padding: 8px 12px; border-radius: 4px; font-size: 12px; }
+              .st-wh-switch-label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: bold; }
+
+              .st-wh-form { display: flex; flex-direction: column; gap: 8px; }
+              .st-wh-form-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+              .st-wh-form-label { font-size: 12px; font-weight: bold; color: var(--wh-ink); min-width: 66px; }
+              .st-wh-hint { font-size: 11px; color: var(--wh-text); line-height: 1.6; }
+
+              .st-wh-api-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 4px; padding: 8px 10px; font-size: 12px; }
+              .st-wh-api-item.active { background: var(--wh-fill); border-color: var(--wh-text2); }
+
+              .st-wh-sys-card { background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 4px; padding: 12px; display: flex; gap: 12px; align-items: flex-start; font-size: 12px; }
+              .st-wh-sys-avatar { width: 56px; height: 56px; border-radius: 50%; background: var(--wh-ink); color: var(--wh-fill); display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: bold; flex-shrink: 0; padding: 0; border: 2px solid var(--wh-text); cursor: pointer; overflow: hidden; font-family: inherit; }
+              .st-wh-sys-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+              .st-wh-sys-line { background: var(--wh-fill); border-left: 4px solid var(--wh-text); padding: 6px 10px; border-radius: 3px; font-style: italic; }
+
+              .st-wh-lore-card { border-left-color: var(--wh-gold-deep); }
+              .st-wh-lore-world { font-size: 12px; color: var(--wh-ink2); font-weight: normal; line-height: 1.75; margin-bottom: 6px; }
+              .st-wh-cast-card { border-left-color: var(--wh-text-sub); }
+              .st-wh-fold { border: 1px solid var(--wh-brown-mid); border-radius: 5px; background: var(--wh-surface); margin-bottom: 8px; overflow: hidden; }
+              .st-wh-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 8px 9px; background: var(--wh-fill); font-size: 12px; font-weight: bold; color: var(--wh-ink); }
+              .st-wh-fold > summary::-webkit-details-marker { display: none; }
+              .st-wh-fold > summary::before { content: '▸'; font-size: 10px; color: var(--wh-text2); }
+              .st-wh-fold[open] > summary::before { content: '▾'; }
+              .st-wh-fold[open] > summary { border-bottom: 1px solid var(--wh-border); }
+              .st-wh-fold-t { flex: 0 0 auto; white-space: nowrap; }
+              .st-wh-fold-v { margin-left: auto; max-width: 46%; font-weight: normal; font-size: 11px; color: var(--wh-text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+              .st-wh-fold-body { padding: 9px; }
+              .st-wh-cast-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
+              .st-wh-cast-name { font-weight: bold; font-size: 14px; color: var(--wh-ink2); }
+              .st-wh-cast-role { font-size: 11px; color: var(--wh-text2); }
+              .st-wh-cast-line { font-size: 12px; color: var(--wh-ink); line-height: 1.65; }
+              .st-wh-cast-line b { color: var(--wh-text2); margin-right: 4px; }
+              @media (max-width: 680px) {
+                #st-wh-modal-wrap { width: 96vw; height: 88vh; }
+                .st-wh-body { flex-direction: column; }
+                .st-wh-bag-grid { grid-template-columns: repeat(3, 1fr); }
+                .st-wh-hero-actions { grid-template-columns: 1fr; }
+              }
+            `;
+            hostDoc.head.appendChild(style);
+          }
+
+          // ============================================================
+          // 7. 入口：按钮与悬浮球
+          // ============================================================
+          function isChatView() {
+            try {
+              const chat = hostDoc.getElementById('chat');
+              if (!chat) return true;
+              const st = hostWin.getComputedStyle ? hostWin.getComputedStyle(chat) : null;
+              if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
+              return true;
+            } catch (e) {
+              return true;
+            }
+          }
+
+          function applyEntryVisibility() {
+            const ball = hostDoc.getElementById('st-wh-float-ball');
+            if (ball) {
+              const show = !!appState.ui.showFloatBall &&
+                (!appState.ui.chatOnly || isChatView()) &&
+                !hostDoc.hidden;
+              ball.style.display = show ? 'flex' : 'none';
+              let dir = 1;
+              const bp = appState.ui.ballPos || {};
+              const leftRaw = (bp.left && bp.left !== 'auto') ? bp.left : ball.style.left;
+              const leftPx = parseFloat(leftRaw);
+              if (leftRaw && leftRaw !== 'auto' && !isNaN(leftPx) && leftPx < (hostWin.innerWidth / 2 - 30)) dir = -1;
+              ball.style.setProperty('--wh-hide-x', (dir * 21) + 'px');
+            }
+            syncNativeEntry();
+          }
+
+          let _lastNativeVisible = null;
+          function syncNativeEntry(force) {
+            const vis = !!appState.ui.showNativeBtn;
+            if (!force && vis === _lastNativeVisible) return;
+            _lastNativeVisible = vis;
+            try {
+              if (typeof hostWin.replaceScriptButtons === 'function') {
+                hostWin.replaceScriptButtons([{ name: '🧭 快穿面板', visible: vis }]);
+              }
+            } catch (e) {}
+            if (force) {
+              try {
+                const all = hostDoc.querySelectorAll('button, .mes_button, .qr--button');
+                all.forEach(function (btn) {
+                  if (btn.textContent && btn.textContent.trim() === '🧭 快穿面板') {
+                    btn.style.display = vis ? '' : 'none';
+                  }
+                });
+              } catch (e) {}
+            }
+          }
+
+          function createFloatBall() {
+            let ball = hostDoc.getElementById('st-wh-float-ball');
+            if (ball) return ball;
+            ball = hostDoc.createElement('div');
+            ball.id = 'st-wh-float-ball';
+            ball.title = '点击打开万界快穿面板（可拖拽）';
+            ball.style.top = appState.ui.ballPos.top || '180px';
+            if (appState.ui.ballPos.left && appState.ui.ballPos.left !== 'auto') {
+              ball.style.left = appState.ui.ballPos.left;
+              ball.style.right = 'auto';
+            } else {
+              ball.style.right = appState.ui.ballPos.right || '24px';
+            }
+            ball.innerHTML = '<div class="ball-icon">🧭</div>';
+
+            let dragging = false, moved = false, sx = 0, sy = 0, il = 0, it = 0;
+            function onStart(e) {
+              const p = e.touches ? e.touches[0] : e;
+              dragging = true; moved = false; sx = p.clientX; sy = p.clientY;
+              ball.classList.add('dragging');
+              const r = ball.getBoundingClientRect(); il = r.left; it = r.top;
+            }
+            function onMove(e) {
+              if (!dragging) return;
+              const p = e.touches ? e.touches[0] : e;
+              const dx = p.clientX - sx, dy = p.clientY - sy;
+              if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+              if (!moved) return;
+              const nl = Math.max(6, Math.min(hostWin.innerWidth - 60, il + dx));
+              const nt = Math.max(6, Math.min(hostWin.innerHeight - 60, it + dy));
+              ball.style.left = nl + 'px'; ball.style.top = nt + 'px'; ball.style.right = 'auto';
+            }
+            function onEnd() {
+              if (!dragging) return;
+              dragging = false;
+              ball.classList.remove('dragging');
+              if (moved) {
+                const r = ball.getBoundingClientRect();
+                const center = r.left + r.width / 2;
+                if (center < hostWin.innerWidth / 2) {
+                  ball.style.left = '0px'; ball.style.right = 'auto';
+                  appState.ui.ballPos = { top: ball.style.top, left: '0px', right: 'auto' };
+                } else {
+                  ball.style.left = 'auto'; ball.style.right = '0px';
+                  appState.ui.ballPos = { top: ball.style.top, left: 'auto', right: '0px' };
+                }
+                saveState();
+                applyEntryVisibility();
+              } else {
+                openPanel();
+              }
+            }
+            ball.addEventListener('mousedown', onStart);
+            onDoc('mousemove', onMove);
+            onDoc('mouseup', onEnd);
+            ball.addEventListener('touchstart', onStart, { passive: true });
+            onDoc('touchmove', onMove, { passive: true });
+            onDoc('touchend', onEnd);
+
+            hostDoc.body.appendChild(ball);
+            applyEntryVisibility();
+            return ball;
+          }
+
+          // ============================================================
+          // 8. 面板 DOM
+          // ============================================================
+          let selectedCompass = {
+            mode: MODES_LIST[0].name,
+            relation: RELATIONS_LIST[0].name,
+            placement: PLACEMENTS_LIST[0].name,
+            world: WORLDS_LIST[0].name,
+            genre: GENRES_LIST[2].name,
+            customRelation: '',
+            customPlacement: '',
+            customGenre: '',
+            picked: false
+          };
+          let selectedBagIndex = 0;
+          let editingApiId = '';
+
+          function buildModalDOM() {
+            let modal = hostDoc.getElementById('st-wh-modal-wrap');
+            if (modal) return modal;
+            modal = hostDoc.createElement('div');
+            modal.id = 'st-wh-modal-wrap';
+            modal.innerHTML = `
+              <div class="st-wh-titlebar" id="st-wh-drag-header">
+                <button type="button" class="st-wh-icon-btn st-wh-burger-btn" id="st-wh-btn-nav" title="展开/收起页面导航"><span class="st-wh-burger"><i></i><i></i><i></i></span></button>
+                <div class="st-wh-title-left"><span>万界快穿系统面板</span></div>
+                <div class="st-wh-title-right">
+                  <button type="button" class="st-wh-icon-btn" id="st-wh-btn-global-refresh" title="同步全部面板数据（副 API）">↻</button>
+                  <span class="st-wh-coin-pill" id="st-wh-top-coins" title="星币余额">★ 800</span>
+                  <button type="button" class="st-wh-close-btn" id="st-wh-btn-close" title="关闭">✕</button>
+                </div>
+              </div>
+
+              <div class="st-wh-body">
+
+                <div class="st-wh-main-col">
+
+                  <div class="st-wh-navmask" id="st-wh-nav-mask"></div>
+                  <div class="st-wh-navgrid" id="st-wh-nav-grid"></div>
+
+                  <div class="st-wh-pending" id="st-wh-sync-warn" style="display:none;" title="点一下立即重试">
+                    <span id="st-wh-sync-warn-txt">—</span>
+                  </div>
+
+                  <div class="st-wh-pending" id="st-wh-pending" style="display:none;">
+                    <span id="st-wh-pending-txt">—</span>
+                    <button type="button" id="st-wh-pending-send-now" title="立即单独发送给AI同步">立即同步给AI</button>
+                    <button type="button" id="st-wh-pending-clear" style="background:var(--wh-text-sub);" title="清空待同步">✕</button>
+                  </div>
+
+                  <div class="st-wh-pending" id="st-wh-keyprop-prompt" style="display:none;flex-direction:column;align-items:flex-start;border-left-color:var(--wh-text2);background:var(--wh-fill);"></div>
+
+                  <div class="st-wh-content">
+                    <!-- 首页 -->
+                    <div class="st-wh-pane active" id="st-wh-pane-home">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title"><span class="st-wh-ico">◆</span> 跨界领主档案</span>
+                      </div>
+
+                      <div id="st-wh-bind-card"></div>
+
+                      <div class="st-wh-profile-card">
+                        <div class="st-wh-profile-top">
+                          <div class="st-wh-avatar-box" id="st-wh-home-avatar" title="点击更换头像">🧭</div>
+                          <div class="st-wh-profile-name">
+                            <div class="st-wh-name-line">
+                              <span id="st-wh-home-name">—</span>
+                              <span class="st-wh-mode-tag" id="st-wh-home-modetag" style="display:none;"></span>
+                            </div>
+                            <div class="st-wh-title-line" id="st-wh-home-titles">暂无称号</div>
+                          </div>
+                        </div>
+                        <div class="st-wh-avatar-picker" id="st-wh-avatar-picker" style="display:none;"></div>
+                        <div class="st-wh-vit">
+                          <div class="st-wh-vit-row">
+                            <span class="st-wh-vit-label"><span class="st-wh-ico hp">♥</span> 生命</span>
+                            <div class="st-wh-vit-bar"><i id="st-wh-hp-fill"></i><span class="st-wh-vit-num" id="st-wh-hp-num">100/100</span></div>
+                          </div>
+                          <div class="st-wh-vit-row">
+                            <span class="st-wh-vit-label"><span class="st-wh-ico sp">✦</span> 体力</span>
+                            <div class="st-wh-vit-bar"><i id="st-wh-sp-fill" class="sp"></i><span class="st-wh-vit-num" id="st-wh-sp-num">100/100</span></div>
+                          </div>
+                          <div class="st-wh-cond-line" id="st-wh-cond-line"><span class="st-wh-cond-chip lv-ok" id="st-wh-home-cond">正常</span></div>
+                        </div>
+                        <div class="st-wh-line"><span class="st-wh-k">时间</span><span id="st-wh-home-date">未记录</span></div>
+                        <div class="st-wh-line"><span class="st-wh-k">场景</span><span id="st-wh-home-scene">—</span></div>
+                        <div class="st-wh-line"><span class="st-wh-k">时空</span><span class="st-wh-world-val"><span id="st-wh-home-world">暂未进入副本</span><span class="st-wh-world-dot">·</span><span class="st-wh-world-state" id="st-wh-home-status">待机中</span></span></div>
+                        <div class="st-wh-line"><span class="st-wh-k">马甲</span><span id="st-wh-home-umask">—</span></div>
+                        <div class="st-wh-line"><span class="st-wh-k">对方马甲</span><span id="st-wh-home-cmask">—</span></div>
+                        <div class="st-wh-desire-box">
+                          <span class="st-wh-desire-tag">执念</span>
+                          <div class="st-wh-desire-text" id="st-wh-home-desire">未明</div>
+                        </div>
+                        <div class="st-wh-record-line">
+                          <button type="button" class="st-wh-album-toggle" id="st-wh-btn-album-toggle">通关纪念册 · <span id="st-wh-home-cleared">0</span></button>
+                          <button type="button" class="st-wh-album-toggle" id="st-wh-btn-rank-toggle">快穿局排名 · 第 <span id="st-wh-home-rank">—</span> 名</button>
+                        </div>
+                        <div class="st-wh-album-box" id="st-wh-album-box"></div>
+                        <div class="st-wh-album-box" id="st-wh-rank-box">
+                          <div class="st-wh-rank-note">按星币结算，论坛里谁赚了谁赔了都会反映在这张表上。</div>
+                        </div>
+                      </div>
+
+                      <button type="button" class="st-wh-mainline-strip st-wh-choice-strip empty" id="st-wh-choice-strip">
+                        <span class="st-wh-ml-icon" id="st-wh-choice-icon">🎯</span>
+                        <span class="st-wh-ml-main">
+                          <span class="st-wh-ml-title" id="st-wh-choice-title">此刻可做</span>
+                          <span class="st-wh-ml-desc" id="st-wh-choice-desc">等系统 001 给出下一步</span>
+                        </span>
+                        <span class="st-wh-ml-side">
+                          <span class="st-wh-ml-go" id="st-wh-choice-go">—</span>
+                        </span>
+                      </button>
+                      <div class="st-wh-choice-list" id="st-wh-choice-list" style="display:none;"></div>
+
+                      <div class="st-wh-sec-label">⚡ 快速行动（点击直接发送并触发剧情）</div>
+                      <div class="st-wh-hero-actions">
+                        <button type="button" class="st-wh-hero-btn" id="st-wh-quick-random">
+                          <span>🎲 随机抽取新世界</span>
+                          <span class="sub">一键直发开启随机平行世界</span>
+                        </button>
+                        <button type="button" class="st-wh-hero-btn danger" id="st-wh-quick-exit">
+                          <span>🚪 结算并脱离副本</span>
+                          <span class="sub">一键直发结算星币评价并返回主世界</span>
+                        </button>
+                      </div>
+
+                    </div>
+
+                    <!-- 时空罗盘 -->
+                    <div class="st-wh-pane" id="st-wh-pane-compass">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title">🧭 时空罗盘</span>
+                        <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
+                      </div>
+
+                      <div id="st-wh-compass-lock" class="st-wh-lock" style="display:none;"></div>
+
+                      <details class="st-wh-fold" open>
+                        <summary><span class="st-wh-fold-t">🧠 第一步：记忆继承模式</span><span class="st-wh-fold-v" id="st-wh-fold-v1">—</span></summary>
+                        <div class="st-wh-fold-body">
+                          <div class="st-wh-grid" id="st-wh-compass-modes"></div>
+                        </div>
+                      </details>
+
+                      <details class="st-wh-fold">
+                        <summary><span class="st-wh-fold-t">💞 第二步：初始宿命关系</span><span class="st-wh-fold-v" id="st-wh-fold-v2">—</span></summary>
+                        <div class="st-wh-fold-body">
+                          <div class="st-wh-hint" style="text-align:left;margin:0 0 7px;">你与对方在原剧情里是什么关系。</div>
+                          <div class="st-wh-grid" id="st-wh-compass-rels"></div>
+                          <input type="text" class="st-wh-input" id="st-wh-custom-relation" placeholder="自定义（填写后优先于上方预设）" />
+                        </div>
+                      </details>
+
+                      <details class="st-wh-fold">
+                        <summary><span class="st-wh-fold-t">🎭 第三步：落点</span><span class="st-wh-fold-v" id="st-wh-fold-v3">—</span></summary>
+                        <div class="st-wh-fold-body">
+                          <div class="st-wh-hint" style="text-align:left;margin:0 0 7px;">你在原剧情里站的位置，参照是原男女主。</div>
+                          <div class="st-wh-grid" id="st-wh-compass-placements"></div>
+                          <input type="text" class="st-wh-input" id="st-wh-custom-placement" placeholder="自定义（填写后优先于上方预设）" />
+                        </div>
+                      </details>
+
+                      <details class="st-wh-fold">
+                        <summary><span class="st-wh-fold-t">🌍 第四步：选择副本世界</span><span class="st-wh-fold-v" id="st-wh-fold-v4">—</span></summary>
+                        <div class="st-wh-fold-body">
+                          <div class="st-wh-grid" id="st-wh-compass-worlds"></div>
+                        </div>
+                      </details>
+
+                      <details class="st-wh-fold">
+                        <summary><span class="st-wh-fold-t">📖 第五步：原作类型</span><span class="st-wh-fold-v" id="st-wh-fold-v5">—</span></summary>
+                        <div class="st-wh-fold-body">
+                          <div class="st-wh-hint" style="text-align:left;margin:0 0 7px;">这个副本的原世界本身是哪种文，决定腔调与关系底色，不决定你自己的感情走向。</div>
+                          <div class="st-wh-grid4" id="st-wh-compass-genres"></div>
+                          <input type="text" class="st-wh-input" id="st-wh-custom-genre" placeholder="自定义（填写后优先于上方预设）" />
+                        </div>
+                      </details>
+
+                      <div class="st-wh-composer" id="st-wh-compass-composer">
+                        <div><strong>✨ 自定义世界 / 同人设定（可选）：</strong>填写后优先以你的设定开局，可写题材、背景、原作名、时间线、想扮演的身份。</div>
+                        <textarea class="st-wh-textarea" id="st-wh-custom-world-input" rows="2" placeholder="例如：某部作品的同人，时间线在结局之后，我是新来的账房先生，他是被软禁的少东家……"></textarea>
+                        <textarea class="st-wh-textarea" id="st-wh-compass-preview" rows="3"></textarea>
+                        <button type="button" class="st-wh-submit-btn" id="st-wh-compass-send">立即开启新世界（直接发送并触发剧情）</button>
+                      </div>
+
+                    </div>
+
+                    <!-- 委托 -->
+                    <div class="st-wh-pane" id="st-wh-pane-quest">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title">📜 委托公告板</span>
+                        <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
+                      </div>
+
+                      <div class="st-wh-sec-label">🎯 主线（系统发布）</div>
+                      <div class="st-wh-card">
+                        <div class="st-wh-main-head"><strong id="st-wh-q-main-title">暂无主线</strong><span class="st-wh-main-num" id="st-wh-q-main-reward">0/100</span></div>
+                        <div class="st-wh-main-bar"><i id="st-wh-main-fill"></i></div>
+                        <div style="margin-top:5px;"><span id="st-wh-q-main-desc">开启副本后自动下发</span></div>
+                      </div>
+
+                      <div class="st-wh-sec-label">📌 已接支线（<span id="st-wh-sub-count">0</span>/3，接取与放弃自动在后台静默挂载）</div>
+                      <div id="st-wh-sub-list"></div>
+
+                      <div class="st-wh-sec-label">📜 可接委托（<span id="st-wh-pool-count">0</span>/3）</div>
+                      <div id="st-wh-pool-list"></div>
+
+                      <div class="st-wh-composer">
+                        <button type="button" class="st-wh-submit-btn" id="st-wh-refresh-commission">在附近打听消息（刷新可接委托）</button>
+                        <div class="st-wh-hint">刷新会结合当前题材与最近剧情生成三条新委托，未接取的旧委托作废。纯面板操作。</div>
+                        <button type="button" class="st-wh-back-btn" id="st-wh-quest-settle">结算并脱离副本（一键直发）</button>
+                      </div>
+                    </div>
+
+                    <!-- 商城 -->
+                    <div class="st-wh-pane" id="st-wh-pane-shop">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title">🏪 皮埃尔跨界杂货铺</span>
+                        <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
+                      </div>
+
+                      <div class="st-wh-sec-label">🛒 常驻道具（可静默购入行囊，也可当场激活触发剧情）</div>
+                      <div class="st-wh-grid" id="st-wh-shop-system"></div>
+
+                      <div class="st-wh-sec-label">⌛ 限时售卖（上架有时限，点击即静默购入行囊）</div>
+                      <div id="st-wh-shop-sale"></div>
+                    </div>
+
+                    <!-- 行囊 -->
+                    <div class="st-wh-pane" id="st-wh-pane-bag">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title">🎒 冒险者行囊（12格）</span>
+                        <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
+                      </div>
+
+                      <div class="st-wh-sec-label">📦 背包（点击格子选中）</div>
+                      <div class="st-wh-bag-grid" id="st-wh-bag-slots"></div>
+
+                      <div class="st-wh-card" style="background:var(--wh-fill);">
+                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                          <strong>✏️ 编辑选中格：</strong>
+                          <input type="text" class="st-wh-input" id="st-wh-bag-edit-input" style="flex:1;min-width:140px;" placeholder="物品名x数量，或填 空置格" />
+                          <button type="button" class="st-wh-back-btn" id="st-wh-bag-save-slot">静默保存</button>
+                        </div>
+                      </div>
+
+                      <div class="st-wh-composer">
+                        <div><strong>🪄 行囊操作（混合模式）：</strong>普通物品可静默使用（下次聊天自动附带），关键道具或重要场合可点击立即触发AI当场演绎！</div>
+                        <textarea class="st-wh-textarea" id="st-wh-bag-preview" rows="2"></textarea>
+                        <div style="display:flex;flex-direction:column;gap:11px;margin-top:2px;">
+                          <button type="button" class="st-wh-submit-btn" id="st-wh-bag-trigger-now">立即使用并触发AI当场演绎</button>
+                          <button type="button" class="st-wh-back-btn" id="st-wh-bag-send" style="padding:6px 10px;font-size:12px;">静默消耗（挂载至下次聊天）</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 系统 001 -->
+                    <!-- 人脉雷达 -->
+                    <div class="st-wh-pane" id="st-wh-pane-npc">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title">📡 人脉雷达</span>
+                        <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
+                      </div>
+                      <div class="st-wh-npc-count" id="st-wh-npc-count">同场 0 人 · 共 0 人</div>
+                      <details class="st-wh-fold" id="st-wh-lore-fold">
+                        <summary><span class="st-wh-fold-t">🌍 世界概述</span><span class="st-wh-fold-v" id="st-wh-lore-brief">—</span></summary>
+                        <div class="st-wh-fold-body">
+                          <div class="st-wh-card st-wh-lore-card">
+                            <div class="st-wh-lore-head"><span>这个世界</span><button type="button" class="st-wh-mini-btn" id="st-wh-lore-edit">✎ 编辑</button></div>
+                            <div class="st-wh-lore-world" id="st-wh-lore-world">—</div>
+                            <div class="st-wh-cast-line"><b>病灶</b><span id="st-wh-lore-fault">—</span></div>
+                            <div class="st-wh-cast-line"><b>走向</b><span id="st-wh-lore-end">—</span></div>
+                            <div id="st-wh-lore-editbox" style="display:none;">
+                              <div class="st-wh-hint" style="text-align:left;margin:6px 0;">改完会锁定，之后模型给的世界档案不再覆盖，直到你点「恢复自动」。</div>
+                              <textarea class="st-wh-textarea" id="st-wh-lore-e-world" rows="4" placeholder="世界概述"></textarea>
+                              <textarea class="st-wh-textarea" id="st-wh-lore-e-fault" rows="2" placeholder="病灶"></textarea>
+                              <textarea class="st-wh-textarea" id="st-wh-lore-e-end" rows="2" placeholder="走向"></textarea>
+                              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                <button type="button" class="st-wh-submit-btn" id="st-wh-lore-save" style="flex:1;">保存并锁定</button>
+                                <button type="button" class="st-wh-back-btn" id="st-wh-lore-unlock">恢复自动</button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </details>
+                      <div class="st-wh-sec-label">👥 人物雷达</div>
+                      <div class="st-wh-npc-lock-tip" id="st-wh-npc-lock-tip" style="display:none;">🔒 雷达还没接通，眼下只能看到名字、身份和他在不在。想看他们此刻在哪、在做什么、是什么做派，去皮埃尔商城花 250 星币接一根。</div>
+                      <div id="st-wh-npc-list"></div>
+                      <div class="st-wh-hint" style="text-align:left;padding:8px 2px;font-size:11px;color:var(--wh-text2);">这一页由副 API 读完正文记下来。人物到场、离场、态度变化，都会在下一轮自动更新。</div>
+                    </div>
+
+                    <div class="st-wh-pane" id="st-wh-pane-system">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title">🤖 系统 001</span>
+                        <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
+                      </div>
+
+                      <div class="st-wh-sys-card">
+                        <button type="button" class="st-wh-sys-avatar" id="st-wh-sys-avatar" title="点一下换头像">01</button>
+                        <div style="flex:1;">
+                          <div><strong>代号：</strong>001</div>
+                          <div><strong>职责：</strong>发布主线 · 刷新委托 · 结算副本 · 播报世界信息</div>
+                          <div style="margin-top:6px;"><strong>当前口吻：</strong><span id="st-wh-sys-persona">毒舌</span></div>
+                          <div class="st-wh-sys-line" id="st-wh-sys-line" style="margin-top:6px;"></div>
+                        </div>
+                      </div>
+
+                      <details class="st-wh-fold">
+                        <summary><span class="st-wh-fold-t">🎭 选择它的性格</span><span class="st-wh-fold-v" id="st-wh-persona-brief">毒舌</span></summary>
+                        <div class="st-wh-fold-body">
+                          <div class="st-wh-hint" style="text-align:left;margin:0 0 7px;">切换即刻静默生效，无需剧情解释。</div>
+                          <div class="st-wh-grid" id="st-wh-persona-list"></div>
+                        </div>
+                      </details>
+
+                      <div class="st-wh-sec-label">📡 脑内呼机（在心底直接与 001 对话，点击立即触发回应）</div>
+                      <div class="st-wh-composer">
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                          <button type="button" class="st-wh-mini-btn amber" data-sys-quick="点评处境|评价一下我眼下的处境">喊001点评当前处境</button>
+                          <button type="button" class="st-wh-mini-btn amber" data-sys-quick="询问破局|关于原主的执念和当前主线，我下一步从哪儿破局最划算">询问破局建议</button>
+                          <button type="button" class="st-wh-mini-btn amber" data-sys-quick="斗嘴|你这破系统是不是又在看我笑话">跟001斗嘴</button>
+                        </div>
+                        <div style="display:flex;gap:8px;margin-top:4px;">
+                          <input type="text" class="st-wh-input" id="st-wh-sys-chat-input" style="flex:1;" placeholder="在脑海中对 001 说点什么（不被副本原住民听见）…" />
+                          <button type="button" class="st-wh-submit-btn" id="st-wh-sys-chat-send">脑内传音</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 设置 -->
+                    <div class="st-wh-pane" id="st-wh-pane-settings">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title">⚙️ 设置</span>
+                        <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
+                      </div>
+
+                      <div class="st-wh-card" style="background:var(--wh-fill);">
+                        <div style="font-weight:bold;margin-bottom:6px;">🎨 面板外观</div>
+                        <div class="st-wh-hint" style="text-align:left;margin:0 0 8px;">同一份面板，三种配色，随时换。</div>
+                        <div class="st-wh-grid3" id="st-wh-theme-pick"></div>
+                      </div>
+
+                      <div class="st-wh-card" style="background:var(--wh-fill);">
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          <span style="font-weight:bold;flex:1;">规则体检</span>
+                          <button type="button" class="st-wh-back-btn" id="st-wh-check-run">开始体检</button>
+                        </div>
+                        <div class="st-wh-hint">查副 API 通不通、有没有漏抽的段、正文是不是干净的。</div>
+                        <div id="st-wh-check-out" style="margin-top:7px;font-size:11.5px;line-height:1.7;color:var(--wh-ink);"></div>
+                      </div>
+
+                      <div class="st-wh-sec-label">🔌 副 API（面板数据靠它读正文抽取，必填）</div>
+                      <div id="st-wh-api-list"></div>
+
+                      <details class="st-wh-fold" id="st-wh-api-form-fold">
+                        <summary><span class="st-wh-fold-t" id="st-wh-api-form-title">➕ 新增配置</span><span class="st-wh-fold-v" id="st-wh-api-form-tip">点开填写</span></summary>
+                        <div class="st-wh-fold-body">
+                      <div class="st-wh-card" style="background:var(--wh-fill);">
+                        <div class="st-wh-form">
+                          <div class="st-wh-form-row"><span class="st-wh-form-label">渠道名</span><input type="text" class="st-wh-input" id="st-wh-api-name" style="flex:1;" placeholder="例如：中转A" /></div>
+                          <div class="st-wh-form-row"><span class="st-wh-form-label">API 地址</span><input type="text" class="st-wh-input" id="st-wh-api-base" style="flex:1;" placeholder="https://xxx/v1" /></div>
+                          <div class="st-wh-form-row"><span class="st-wh-form-label">API 密钥</span><input type="password" class="st-wh-input" id="st-wh-api-key" style="flex:1;" placeholder="sk-..." /><button type="button" class="st-wh-back-btn" id="st-wh-api-eye">显示</button></div>
+                          <div class="st-wh-form-row"><span class="st-wh-form-label">模型</span><input type="text" class="st-wh-input" id="st-wh-api-model" style="flex:1;" placeholder="模型名" /><button type="button" class="st-wh-back-btn" id="st-wh-api-models">拉取模型</button></div>
+                          <div class="st-wh-form-row"><span class="st-wh-form-label">温度</span><input type="number" class="st-wh-input" id="st-wh-api-temp" style="width:90px;" value="0.3" step="0.1" min="0" max="2" /></div>
+                          <div id="st-wh-api-model-list"></div>
+                          <div class="st-wh-form-row">
+                            <button type="button" class="st-wh-submit-btn" id="st-wh-api-save" style="flex:1;">保存配置</button>
+                            <button type="button" class="st-wh-back-btn" id="st-wh-api-test">测试连接</button>
+                          </div>
+                          <div class="st-wh-hint">支持标准 OpenAI 格式（{base}/chat/completions）。地址末尾带不带 /v1 都能自动处理。密钥只保存在本机浏览器。</div>
+                        </div>
+                      </div>
+                        </div>
+                      </details>
+
+                      <div class="st-wh-sec-label" id="st-wh-dev-sec" style="display:none;">🔧 作者模式</div>
+                      <div class="st-wh-card" id="st-wh-dev-box" style="display:none;">
+                        <div class="st-wh-hint">测试专用，玩家看不到。连点下方版本号 5 下可关闭。</div>
+                        <div class="st-wh-form-row" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
+                          <button type="button" class="st-wh-back-btn" id="st-wh-dev-coins">加 10000 星币</button>
+                          <button type="button" class="st-wh-back-btn" id="st-wh-dev-heal">状态回满</button>
+                          <button type="button" class="st-wh-back-btn" id="st-wh-dev-off" style="background:var(--wh-pink);">关闭作者模式</button>
+                        </div>
+                      </div>
+                      <div class="st-wh-sec-label">⚙️ 入口显示</div>
+                      <div class="st-wh-settings-row">
+                        <label class="st-wh-switch-label"><input type="checkbox" id="st-wh-chk-native" checked /><span>显示底部「🧭 快穿面板」按钮</span></label>
+                        <label class="st-wh-switch-label"><input type="checkbox" id="st-wh-chk-ball" checked /><span>显示屏幕「🧭 快穿」悬浮球</span></label>
+                        <label class="st-wh-switch-label"><input type="checkbox" id="st-wh-chk-chatonly" checked /><span>只在聊天界面显示悬浮球</span></label>
+                      </div>
+                      <div class="st-wh-sec-label">📦 数据</div>
+                      <div class="st-wh-card">
+                        <div class="st-wh-form-row">
+                          <button type="button" class="st-wh-back-btn" id="st-wh-data-export">导出存档</button>
+                          <button type="button" class="st-wh-back-btn" id="st-wh-data-import-btn">导入存档</button>
+                          <input type="file" id="st-wh-data-import" accept="application/json" style="display:none;" />
+                          <button type="button" class="st-wh-back-btn" id="st-wh-data-reset" style="background:var(--wh-pink);">清空重置</button>
+                        </div>
+                        <div class="st-wh-hint" style="margin-top:8px;">面板数据保存在当前浏览器。清空会重置星币、任务、行囊与通关档案（API 配置保留）。</div>
+                      </div>
+                      <div class="st-wh-hint" id="st-wh-dev-trigger" style="text-align:center;margin-top:12px;color:var(--wh-brown-mid);cursor:pointer;user-select:none;">v${VER}</div>
+                    </div>
+
+                    <!-- 局内论坛 -->
+                    <div class="st-wh-pane" id="st-wh-pane-forum">
+                      <div class="st-wh-page-header">
+                        <span class="st-wh-page-title"><span class="st-wh-ico">✦</span> 局内论坛</span>
+                        <span class="st-wh-title-count" id="st-wh-forum-buzz">热度 0</span>
+                      </div>
+                      <div class="st-wh-forum-tools">
+                        <button type="button" class="st-wh-mini-btn" id="st-wh-forum-refresh">↻ 刷新版面</button>
+                        <button type="button" class="st-wh-mini-btn" id="st-wh-forum-new">＋ 发帖</button>
+                      </div>
+                      <div id="st-wh-forum-newbox" style="display:none;margin-bottom:9px;">
+                        <input id="st-wh-forum-newtitle" placeholder="标题" style="width:100%;font-size:12px;padding:5px 7px;font-family:inherit;border:1px solid var(--wh-border);border-radius:4px;background:var(--wh-edge);color:var(--wh-ink);margin-bottom:5px;">
+                        <textarea id="st-wh-forum-newbody" rows="3" placeholder="说什么…" style="width:100%;font-size:12px;padding:5px 7px;font-family:inherit;border:1px solid var(--wh-border);border-radius:4px;background:var(--wh-edge);color:var(--wh-ink);resize:vertical;"></textarea>
+                        <div id="st-wh-forum-atbar" class="st-wh-atbar"></div>
+                        <div style="display:flex;gap:6px;margin-top:5px;">
+                          <button type="button" class="st-wh-mini-btn" id="st-wh-forum-send">发布</button>
+                          <button type="button" class="st-wh-mini-btn gray" id="st-wh-forum-cancel">取消</button>
+                        </div>
+                      </div>
+                      <div id="st-wh-forum-list"></div>
+                    </div>
+
+                  </div>
+                </div>
+              </div>
+            `;
+            hostDoc.body.appendChild(modal);
+            bindModalEvents(modal);
+            renderAllViews();
+            return modal;
+          }
+
+          // ============================================================
+          // 9. 渲染
+          // ============================================================
+          // 快穿局名册（暂为空壳，等填数据）
+          const ROSTER_DEFAULT = [
+            { id: '007', name: '老周', title: '保险丝', coins: 38600, cleared: 11 },
+            { id: '012', name: '夜班宿主', title: '通宵冠军', coins: 34000, cleared: 9 },
+            { id: '019', name: '苗疆小周', title: '养蛊的', coins: 30000, cleared: 7 },
+            { id: '033', name: '老秤', title: '算得精', coins: 26500, cleared: 6 },
+            { id: '028', name: '陈九', title: '老油条', coins: 23500, cleared: 8 },
+            { id: '031', name: '小满', title: '新人王', coins: 22500, cleared: 3 },
+            { id: '023', name: '二百三', title: '血亏王', coins: 21500, cleared: 6 },
+            { id: '017', name: '铁皮', title: '硬骨头', coins: 20600, cleared: 5 },
+            { id: '037', name: '蜉蝣', title: '短命鬼', coins: 19700, cleared: 5 },
+            { id: '044', name: '半糖', title: '嘴甜心苦', coins: 18800, cleared: 4 },
+            { id: '042', name: '不说话的林', title: '闷葫芦', coins: 18000, cleared: 4 },
+            { id: '051', name: '熄灯', title: '夜里才活', coins: 17200, cleared: 4 },
+            { id: '021', name: '迟到大王', title: '永远差一步', coins: 16400, cleared: 3 },
+            { id: '063', name: '阿岚', title: '记仇的', coins: 15700, cleared: 3 },
+            { id: '055', name: '糖三角', title: '嘴甜的', coins: 15000, cleared: 3 },
+            { id: '011', name: '半仙', title: '掐指一算', coins: 14350, cleared: 2 },
+            { id: '058', name: '锅贴', title: '吃货', coins: 13700, cleared: 2 },
+            { id: '066', name: '老K', title: '赌徒', coins: 13100, cleared: 2 },
+            { id: '038', name: '纸鹤', title: '传话的', coins: 12500, cleared: 3 },
+            { id: '002', name: '沉默的羊', title: '老好人', coins: 11900, cleared: 2 },
+            { id: '071', name: '哑巴', title: '不说话的', coins: 11350, cleared: 1 },
+            { id: '005', name: '三分钟', title: '一阵风', coins: 10800, cleared: 1 },
+            { id: '078', name: '阿蛮', title: '愣头青', coins: 10300, cleared: 1 },
+            { id: '026', name: '小蜡烛', title: '烧自己', coins: 9800, cleared: 2 },
+            { id: '014', name: '陶罐', title: '装傻的', coins: 9350, cleared: 1 },
+            { id: '084', name: '旧伞', title: '挡过雨', coins: 8900, cleared: 1 },
+            { id: '096', name: '末班车', title: '收尾的', coins: 8500, cleared: 1 },
+            { id: '089', name: '失联者', title: '注销中', coins: 8100, cleared: 1 }
+          ];
+
+          // 名册存在 appState.roster 里，方便论坛刷新时实时加减
+          function rosterState() {
+            if (!Array.isArray(appState.roster) || !appState.roster.length) {
+              appState.roster = JSON.parse(JSON.stringify(ROSTER_DEFAULT));
+            }
+            return appState.roster;
+          }
+
+          function rankRows() {
+            const rows = rosterState().map(function (s) {
+              return { id: s.id, name: s.name, title: s.title || '', coins: Number(s.coins) || 0, me: false };
+            });
+            rows.sort(function (a, b) { return b.coins - a.coins; });
+            return rows;
+          }
+
+          function myRow() {
+            const p = appState.player || {};
+            const nm = (p.name && String(p.name).trim()) || getNames().user || '我';
+            return { id: '我', name: nm, title: '跨界领主', coins: coinsNum(p.coins), me: true };
+          }
+
+          // 上榜门槛：星币不低于在册最后一名的才算进榜，否则老老实实未上榜
+          function myStanding() {
+            const rows = rankRows();
+            const mine = myRow();
+            const total = rows.length;
+            if (total && mine.coins >= rows[total - 1].coins) {
+              const ahead = rows.filter(function (r) { return r.coins > mine.coins; }).length;
+              return { listed: true, rank: ahead + 1, total: total, mine: mine, gap: 0 };
+            }
+            const lowest = total ? rows[total - 1].coins : 0;
+            return { listed: false, rank: 0, total: total, mine: mine, gap: Math.max(0, lowest - mine.coins) };
+          }
+
+          function currentRank() {
+            const s = myStanding();
+            return s.listed ? s.rank : null;
+          }
+
+          function renderRankBox() {
+            const box = hostDoc.getElementById('st-wh-rank-box');
+            const btnNum = hostDoc.getElementById('st-wh-home-rank');
+            const st = myStanding();
+            if (btnNum) btnNum.textContent = st.listed ? String(st.rank) : '未上榜';
+            if (!box) return;
+            box.classList.toggle('open', !!appState.ui.rankOpen);
+            if (!box.classList.contains('open')) return;
+
+            const rows = rankRows();
+            const MEDAL = ['壹', '贰', '叁'];
+            const view = rows.slice(0, 20);
+            if (st.listed && st.rank > 20) view.push({ gap: true }, st.mine);
+
+            const note = st.listed
+              ? '按星币结算，共 ' + st.total + ' 位在册宿主，你在第 ' + st.rank + ' 位。'
+              : '按星币结算，共 ' + st.total + ' 位在册宿主。你手上 ' + st.mine.coins + ' 星币，还差 ' + st.gap + ' 才能挤进榜尾。';
+
+            const lineOf = function (r) {
+              const real = r.me ? (st.listed ? st.rank : 0) : (rows.indexOf(r) + 1);
+              const head = real && real <= 3
+                ? '<span class="st-wh-medal m' + real + '">' + MEDAL[real - 1] + '</span>'
+                : '<span class="st-wh-rank-no">' + (real || '—') + '</span>';
+              return '<div class="st-wh-rank-row' + (r.me ? ' me' : '') + '">' + head +
+                '<span class="st-wh-rank-id">' + esc(r.id) + '</span>' +
+                '<span class="st-wh-rank-name">' + esc(r.name) + (r.me ? '（我）' : '') +
+                '<span class="st-wh-rank-title">' + esc(r.title || '') + '</span></span>' +
+                '<span class="st-wh-rank-coin">' + r.coins + '</span>' +
+                '</div>';
+            };
+
+            let html = '<div class="st-wh-rank-note">' + note + '</div>' + view.map(function (r) {
+              if (r.gap) return '<div class="st-wh-rank-gap">⋯ 榜上只放到第 20 位 ⋯</div>';
+              return lineOf(r);
+            }).join('');
+
+            if (!st.listed) {
+              if (rows.length > 20) html += '<div class="st-wh-rank-gap">⋯ 后面 ' + (rows.length - 20) + ' 位在册 ⋯</div>';
+              html += '<div class="st-wh-rank-unlisted">未上榜</div>' + lineOf(st.mine);
+            }
+            box.innerHTML = html;
+          }
+
+          // 论坛刷新时副 API 顺带返回的名册变动，落地后重排
+          function applyRosterShifts(shifts) {
+            if (!Array.isArray(shifts) || !shifts.length) return;
+            const roster = rosterState();
+            let moved = '';
+            const before = currentRank();
+            shifts.forEach(function (s) {
+              if (!s || !s.id) return;
+              const t = roster.filter(function (x) { return String(x.id) === String(s.id); })[0];
+              if (!t) return;
+              const dlt = parseInt(s.delta, 10);
+              if (!dlt) return;
+              t.coins = Math.max(0, (Number(t.coins) || 0) + dlt);
+              if (!moved && dlt > 0) moved = '「' + t.id + ' ' + t.name + '」' + (dlt > 0 ? '赚了 ' : '赔了 ') + Math.abs(dlt) + (s.why ? '（' + s.why + '）' : '');
+            });
+            const after = currentRank();
+            saveState();
+            renderRankBox();
+            if (before && after && after < before) showToast('你超过了别人，现在第 ' + after + ' 名');
+            else if (moved) showToast('名册变动：' + moved);
+          }
+
+          function updateCompassPreview() {
+            const previewEl = hostDoc.getElementById('st-wh-compass-preview');
+            const customInput = hostDoc.getElementById('st-wh-custom-world-input');
+            const relInput = hostDoc.getElementById('st-wh-custom-relation');
+            const placeInput = hostDoc.getElementById('st-wh-custom-placement');
+            const genreInput = hostDoc.getElementById('st-wh-custom-genre');
+            if (!previewEl) return;
+            const customVal = customInput ? customInput.value.trim() : '';
+            const relVal = relInput ? relInput.value.trim() : '';
+            const placeVal = placeInput ? placeInput.value.trim() : '';
+            const genreVal = genreInput ? genreInput.value.trim() : '';
+            const relation = relVal || selectedCompass.relation;
+            const placement = placeVal || selectedCompass.placement;
+            const genre = genreVal || selectedCompass.genre;
+            const tail = '\n[原作类型说明]: 这一项指的是原世界那本原作的作品类型，只决定叙事腔调、桥段密度和人物关系底色，不决定玩家自己的感情走向；选了就照着那类文的味道写，不要自己加料换味' +
+              '\n[约束]: 这几项是剧情照着走的东西，不要念出来；也不写"选"这个动作——不叙述选择过程，不写拨动罗盘、点开面板、翻看选项' +
+              '\n[步骤]: 1) 001 播报【当前已载入副本：×】 2) 按世界书把副本讲成一个故事 3) 下发长线主线与原主执念 4) 切入第一幕落在具体动作上（四步可跨轮）' +
+              '\n[系统台词格式]: 单独成段，整句包在 >【】里（例：>【宿主你好，我是快穿统管系统001】）';
+            let cmd = '[开启副本]\n[世界]: ' + (customVal ? '自定义世界' : selectedCompass.world) +
+              '\n[记忆模式]: ' + selectedCompass.mode +
+              '\n[宿命关系]: ' + relation +
+              '\n[落点]: ' + placement +
+              '\n[原作类型]: ' + genre;
+            if (customVal) cmd += '\n[自定义设定]: ' + customVal;
+            if (genre === '同人') cmd += '\n[同人补充]: 这本原作是同人二创，沿用已有作品的世界观、人物与关系网，不自造体系；玩家在自定义框写明了哪部作品就照那部写，没写明就挑一个气质最接近的原作来写，不要含糊其辞';
+            previewEl.value = cmd + tail;
+          }
+
+          // 换副本 / 结算回家 / 罗盤解锁：三种「离开这个副本」都走同一套清场，
+          // 免得三处清理清单各不相同（曾经回家漏清委托池和限时货）
+          function clearInstanceData(p, opts) {
+            opts = opts || {};
+            (Array.isArray(p.subs) ? p.subs : []).forEach(function (s) {
+              if (s && s.tag) { try { uninjectQuestRisk(s.tag); } catch (e) {} }
+            });
+            p.subs = [];
+            p.pool = [];
+            p.sale = [];
+            p.qseq = 0;
+            p.npcList = [];
+            p.lore = {};
+            p.limitedItems = [];
+            p.mainQuestProgress = '0';
+            p.mainQuestReward = '0/100';
+            p.mainQuestRewarded = false;
+            p.hp = '100';
+            p.sp = '100';
+            p.cond = '正常';
+            p.date = '';
+            p.desire = '未明';
+            if (opts.resetQuestText) {
+              p.mainQuestTitle = '暂无主线';
+              p.mainQuestDesc = '开启副本后由系统 001 下发';
+            }
+            appState.choices = [];
+            try { uninjectLore(); } catch (e) {}
+          }
+
+          // 是否在副本里：只看状态位，不猜世界名。自定义副本 001 自己起的名，名字匹配锁不住
+          function inInstance() {
+            if (!appState.flags || !appState.flags.bound) return false;
+            return appState.player.inst === true;
+          }
+
+          // 渲染首页可展开的“通关纪念册”
+          // v0.5.0 体检：查面板自己这一侧（副 API / 同步 / 正文纯净），不再去找正文里的数据块
+          function runDiagnostics() {
+            const out = hostDoc.getElementById('st-wh-check-out');
+            if (!out) return;
+            const rows = [];
+            const ok = function (t) { rows.push('<div style="color:var(--wh-ink);">✔ ' + t + '</div>'); };
+            const bad = function (t) { rows.push('<div style="color:var(--wh-red-deep);">✘ ' + t + '</div>'); };
+            const warn = function (t) { rows.push('<div style="color:var(--wh-text2);">· ' + t + '</div>'); };
+
+            try {
+              const cfg = getActiveApi();
+              if (cfg && cfg.base && cfg.key && cfg.model) ok('副 API 已配置：' + cfg.model);
+              else bad('副 API 没配全——面板不会自动更新（设置页填一套）');
+            } catch (e) {}
+
+            try {
+              const s = ensureSyncState();
+              if (s.lastOkAt) ok('上次同步成功：' + new Date(s.lastOkAt).toLocaleString());
+              else warn('还没成功同步过一次');
+              if (Number(s.fails) > 0) bad('连续失败 ' + s.fails + ' 次，面板停在旧数据（点顶部提示条重试）');
+              else ok('没有同步失败');
+            } catch (e) {}
+
+            try {
+              const got = collectNewSegments();
+              if (!got.segs.length) ok('没有待同步的新正文');
+              else warn('有 ' + got.segs.length + ' 段还没抽，下一轮会自动补');
+            } catch (e) {}
+
+            try {
+              const msgs = getMessages() || [];
+              const last = String(msgs[msgs.length - 1] || '');
+              if (/<wh_panel>|\[WH_PANEL\]|CHOICE\s*[|｜]|^\s*(STATE|MAIN|SUB|CAST|BAG|SYS|CLEAR|VIT|TIME|LORE|IDENT|DESIRE|SALE)\|/im.test(last)) {
+                bad('最后一条回复里混进了数据块或选项行，去世界书里把禁止写死');
+              } else ok('正文干净，没有数据块');
+            } catch (e) {}
+
+            try {
+              const ctx = getSTContext();
+              const hasNative = !!(ctx && ctx.eventSource && typeof ctx.eventSource.on === 'function');
+              const hasTH = typeof hostWin.eventOn === 'function';
+              if (hasNative || hasTH) ok('事件总线可用' + (hasNative ? '（原生）' : '') + (hasTH ? '（酒馆助手）' : ''));
+              else bad('没拿到事件总线，自动同步不会触发');
+            } catch (e) {}
+
+            try {
+              const p = appState.player;
+              warn('在副本中=' + (p.inst === true) + ' · 通关档案 ' + ((p.cleared || []).length) + ' 条 · 人物册 ' + ((p.npcList || []).length) + ' 人');
+            } catch (e) {}
+
+            out.innerHTML = rows.join('') +
+              '<div style="margin-top:6px;color:var(--wh-text-sub);">体检只看面板这一侧，剧情对不对不归它管。</div>';
+          }
+
+          function renderClearedAlbum() {
+            const albumBox = hostDoc.getElementById('st-wh-album-box');
+            const toggleBtn = hostDoc.getElementById('st-wh-btn-album-toggle');
+            if (!albumBox || !toggleBtn) return;
+            const cl = Array.isArray(appState.player.cleared) ? appState.player.cleared : [];
+            const isOpen = !!appState.ui.albumOpen;
+            albumBox.classList.toggle('open', isOpen);
+            toggleBtn.textContent = isOpen ? '收起通关纪念册' : ('展开通关纪念册（' + cl.length + '）');
+
+            if (!isOpen) return;
+            if (!cl.length) {
+              albumBox.innerHTML = '<div class="st-wh-seal-empty">' +
+                '<div class="st-wh-seal r-none"><span>空</span><i>待印</i></div>' +
+                '<div style="flex:1;color:var(--wh-text);font-size:12px;line-height:1.7;">册页还是白的。<br>每完成一个副本的正式结算，001 就会在这里盖一枚评级印章，称号和结局评语一并拓印。</div>' +
+                '</div>';
+              return;
+            }
+
+            albumBox.innerHTML = '<div class="st-wh-seal-count">历代拓印 · 共 ' + cl.length + ' 个世界</div>' +
+              '<div class="st-wh-seal-grid">' +
+              cl.map(function (item, idx) {
+                const rk = (item.rank || 'A').charAt(0).toUpperCase();
+                const cls = ['S', 'A', 'B', 'C'].indexOf(rk) >= 0 ? ' r-' + rk : ' r-A';
+                return '<div class="st-wh-seal-card">' +
+                  '<div class="st-wh-seal' + cls + '"><span>' + esc(rk) + '</span><i>评级</i></div>' +
+                  '<div class="st-wh-seal-body">' +
+                  '<div class="st-wh-seal-world">#' + (cl.length - idx) + '　' + esc(item.world || '无名世界') + '</div>' +
+                  (item.title ? '<div class="st-wh-seal-title">「' + esc(item.title) + '」</div>' : '') +
+                  '<div class="st-wh-seal-note">' + esc(item.note || '已圆满收束该世界线。') + '</div>' +
+                  '</div></div>';
+              }).join('') +
+              '</div>';
+          }
+
+
+          // ============================================================
+          // 世界历法工具：只做“能不能认出年月日”的判断，认不出就绝不猜
+          // ============================================================
+          function cnDigit(t) {
+            if (!t) return NaN;
+            t = String(t).replace(/^初/, '').replace(/^廿/, '二十').replace(/^卅/, '三十');
+            const map = { '零': 0, '〇': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+            let total = 0, num = 0, seen = false;
+            for (let i = 0; i < t.length; i++) {
+              const ch = t.charAt(i);
+              if (ch === '十') { total += (num || 1) * 10; num = 0; seen = true; }
+              else if (map[ch] !== undefined) { num = map[ch]; seen = true; }
+              else return NaN;
+            }
+            if (!seen) return NaN;
+            return total + num;
+          }
+
+          function parseWorldDate(s) {
+            const str = String(s || '');
+            if (!str || /不限时|无期限|永久|暂无/.test(str)) return null;
+            // 2024年10月04日 08:00 / 2024-10-04
+            let m = str.match(/(\d{4})\s*[年\-\/]\s*(\d{1,2})\s*[月\-\/]\s*(\d{1,2})/);
+            if (m) return { y: +m[1], mo: +m[2], d: +m[3] };
+            // 10月4日
+            m = str.match(/(\d{1,2})\s*月\s*(\d{1,2})/);
+            if (m) return { y: null, mo: +m[1], d: +m[2] };
+            // 三月十七 / 三月二十
+            m = str.match(/([一二三四五六七八九十]+)\s*月\s*(初[一二三四五六七八九十]|廿[一二三四五六七八九十]+|卅[一二三四五六七八九十]?|[一二三四五六七八九十]+)/);
+            if (m) {
+              const mo = cnDigit(m[1]), dd = cnDigit(m[2]);
+              if (!isNaN(mo) && !isNaN(dd)) return { y: null, mo: mo, d: dd };
+            }
+            // 只剩年份的不算（末世第七年·冬 / 天元三年），交回给模型自己判
+            return null;
+          }
+
+          function dateOrdinal(o) {
+            if (!o) return null;
+            if (o.y !== null && o.y !== undefined) return o.y * 372 + o.mo * 31 + o.d;
+            return o.mo * 31 + o.d;
+          }
+
+          function subClock(sub) {
+            const dueText = String((sub && sub.due) || '');
+            const nowRaw = String((appState.player && appState.player.date) || '');
+            const now = parseWorldDate(nowRaw);
+            const due = parseWorldDate(dueText);
+            const plain = { text: dueText, left: null, expired: false, computable: false };
+            if (!due || !now) return plain;
+            const DAY = function (o, y) { return y * 372 + o.mo * 31 + o.d; };
+            let diff;
+            if (now.y !== null && due.y !== null) {
+              diff = DAY(due, due.y) - DAY(now, now.y);
+            } else if (now.y !== null || due.y !== null) {
+              // 只有一方写了年份：给缺的那方补同一个年，再看是不是跨到了次年
+              const y = now.y !== null ? now.y : due.y;
+              diff = DAY(due, y) - DAY(now, y);
+              if (diff < 0 && (now.mo - due.mo) > 6) diff += 372;
+            } else {
+              diff = (due.mo * 31 + due.d) - (now.mo * 31 + now.d);
+              if (diff < 0 && (now.mo - due.mo) > 6) diff += 372;
+            }
+            return { text: dueText, left: diff, expired: diff < 0, computable: true };
+          }
+
+
+          function subClockLabel(sub) {
+            const r = subClock(sub);
+            if (!r.computable) return r.text ? ('⏳ ' + r.text) : '';
+            if (r.expired) return '⏳ 已过期';
+            if (r.left === 0) return '⏳ 今日到期';
+            return '⏳ 还剩 ' + r.left + ' 天';
+          }
+
+
+          // ============================================================
+          // 通用头像选择：任何头像点一下都能换（emoji / 链接 / 上传）
+          // ============================================================
+          const AVATAR_EMOJIS = ['🧭', '🌾', '👑', '🦊', '🐱', '🐈‍⬛', '🦋', '🌹', '🗡️', '🔮', '⚗️', '🕯️', '🎭', '🏮', '🌙', '❄️',
+            '🩺', '📻', '🍶', '⚔️', '🧟', '🔍', '🎲', '📜', '🕰️', '💀', '🐍', '🦅', '🌊', '🕷️', '🌒', '🎯'];
+
+          function avatarOf(name) {
+            const m = (appState.avatars && appState.avatars[String(name || '')]) || '';
+            return m;
+          }
+
+          function setAvatarOf(name, v) {
+            if (!name) return;
+            if (!appState.avatars) appState.avatars = {};
+            if (v) appState.avatars[String(name)] = v;
+            else delete appState.avatars[String(name)];
+            saveState();
+          }
+
+          function closeAvatarPicker() {
+            const old = hostDoc.getElementById('st-wh-av-layer');
+            if (old && old.parentNode) old.parentNode.removeChild(old);
+          }
+
+          function openAvatarPicker(name, afterPick) {
+            closeAvatarPicker();
+            const layer = hostDoc.createElement('div');
+            layer.id = 'st-wh-av-layer';
+            layer.className = 'st-wh-av-layer';
+            layer.innerHTML =
+              '<div class="st-wh-av-pop">' +
+                '<div class="st-wh-av-title">给「' + esc(String(name || '自己')) + '」换个头像</div>' +
+                '<div class="st-wh-av-grid">' + AVATAR_EMOJIS.map(function (e) {
+                  return '<button type="button" class="st-wh-av-emoji" data-e="' + e + '">' + e + '</button>';
+                }).join('') + '</div>' +
+                '<div class="st-wh-av-row">' +
+                  '<input type="text" class="st-wh-input" id="st-wh-av-url" placeholder="图片链接 https://…" />' +
+                  '<button type="button" class="st-wh-mini-btn amber" id="st-wh-av-apply">用链接</button>' +
+                '</div>' +
+                '<div class="st-wh-av-row">' +
+                  '<label class="st-wh-mini-btn amber" style="flex:1;text-align:center;">上传图片<input type="file" id="st-wh-av-file" accept="image/*" style="display:none;" /></label>' +
+                  '<button type="button" class="st-wh-mini-btn gray" id="st-wh-av-clear">恢复首字</button>' +
+                  '<button type="button" class="st-wh-mini-btn" id="st-wh-av-cancel">取消</button>' +
+                '</div>' +
+              '</div>';
+            hostDoc.body.appendChild(layer);
+
+            const done = function (v) {
+              if (typeof afterPick === 'function') afterPick(v);
+              else setAvatarOf(name, v);
+              closeAvatarPicker();
+              renderAllViews();
+              showToast('✅ 头像已更换');
+            };
+
+            layer.onclick = function (e) { if (e.target === layer) closeAvatarPicker(); };
+            layer.querySelectorAll('[data-e]').forEach(function (b) {
+              b.onclick = function () { done(b.getAttribute('data-e')); };
+            });
+            layer.querySelector('#st-wh-av-apply').onclick = function () {
+              const url = layer.querySelector('#st-wh-av-url').value.trim();
+              if (!/^https?:\/\//i.test(url)) { showToast('⚠️ 请填 http(s) 开头的图片链接'); return; }
+              done(url);
+            };
+            layer.querySelector('#st-wh-av-clear').onclick = function () {
+              if (typeof afterPick === 'function') afterPick('');
+              else setAvatarOf(name, '');
+              closeAvatarPicker();
+              renderAllViews();
+            };
+            layer.querySelector('#st-wh-av-cancel').onclick = closeAvatarPicker;
+            layer.querySelector('#st-wh-av-file').onchange = function (e) {
+              const file = e.target.files && e.target.files[0];
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = function () {
+                const img = new Image();
+                img.onload = function () {
+                  const size = 96;
+                  const canvas = hostDoc.createElement('canvas');
+                  canvas.width = size; canvas.height = size;
+                  const ctx = canvas.getContext('2d');
+                  const s = Math.min(img.width, img.height);
+                  ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+                  done(canvas.toDataURL('image/jpeg', 0.85));
+                };
+                img.onerror = function () { showToast('⚠️ 图片读取失败'); };
+                img.src = reader.result;
+              };
+              reader.readAsDataURL(file);
+            };
+          }
+
+          function renderAllViews() {
+            try { updateSyncWarn(); } catch (e) {}
+            const wrap = hostDoc.getElementById('st-wh-modal-wrap');
+            if (!wrap || !wrap.classList.contains('open')) return;
+            const p = appState.player;
+            const names = getNames();
+
+            const topCoins = hostDoc.getElementById('st-wh-top-coins');
+            if (topCoins) topCoins.textContent = '⭐ ' + p.coins;
+            renderRankBox();
+            try { renderChoicePane(); } catch (e) {}
+
+            const pendBox = hostDoc.getElementById('st-wh-pending');
+            const pendTxt = hostDoc.getElementById('st-wh-pending-txt');
+            if (pendBox) {
+              const list = Array.isArray(appState.pending) ? appState.pending : [];
+              if (list.length) {
+                pendBox.style.display = 'flex';
+                if (pendTxt) {
+                  const lastOne = String(pendText(list[list.length - 1]) || '');
+                  const action = (lastOne.match(/^\[([^\]]+)\]/) || [])[1] || lastOne.replace(/\s+/g, ' ').slice(0, 16);
+                  pendTxt.textContent = '📥 已挂载 ' + list.length + ' 项变动（下次聊天自动附带）· 最新：' + action;
+                }
+              } else {
+                pendBox.style.display = 'none';
+              }
+            }
+
+            const setTxt = function (id, val) {
+              const el = hostDoc.getElementById(id);
+              if (el) el.textContent = (val === undefined || val === null || val === '') ? '—' : val;
+            };
+
+            const bindBox = hostDoc.getElementById('st-wh-bind-card');
+            if (bindBox) {
+              if (!appState.flags || !appState.flags.bound) {
+                bindBox.innerHTML = '<div class="st-wh-card" style="border-left-color:var(--wh-red);">' +
+                  '<div><strong>⚠️ 这个档还没有完成首次绑定</strong></div>' +
+                  '<div class="st-wh-hint" style="margin:4px 0 8px;">请点击下方按钮触发开场绑定剧情，完成后可返回时空罗盘挑选副本……</div>' +
+                  '<button type="button" class="st-wh-submit-btn" id="st-wh-bind-btn" style="width:100%;">立即开始绑定 · 第一次穿越（一键直发）</button>' +
+                  '</div>';
+                const bb = bindBox.querySelector('#st-wh-bind-btn');
+                if (bb) {
+                  bb.onclick = function () {
+                    sendAndTriggerAI('[首次绑定]\n[要演]: 开场绑定剧情，完整演出\n[约束]: 不替我选择世界；演完这一段就停，不接着往下演\n[系统台词格式]: 单独成段，整句包在 >【】里（例：>【宿主你好，我是快穿统管系统001】）', true, { onSent: markBound });
+                  };
+                }
+              } else {
+                bindBox.innerHTML = '';
+              }
+            }
+
+            const avBox = hostDoc.getElementById('st-wh-home-avatar');
+            if (avBox) {
+              const av = p.avatar || '🧭';
+              if (/^(https?:|data:image)/i.test(av)) {
+                avBox.innerHTML = '<img src="' + av.replace(/"/g, '&quot;') + '" alt="avatar" />';
+              } else {
+                avBox.textContent = av;
+              }
+            }
+
+            const clSpan = hostDoc.getElementById('st-wh-home-cleared');
+            if (clSpan) {
+              const cl = Array.isArray(p.cleared) ? p.cleared : [];
+              clSpan.textContent = String(cl.length || 0);
+            }
+            renderClearedAlbum();
+
+            setTxt('st-wh-home-name', names.user);
+            setTxt('st-wh-home-world', p.world);
+            setTxt('st-wh-home-status', p.status);
+            const modeTag = String(p.mode || '').match(/模式\s*([ABC])/);
+            const modeTagEl = hostDoc.getElementById('st-wh-home-modetag');
+            if (modeTagEl) {
+              if (modeTag) { modeTagEl.textContent = '模式' + modeTag[1]; modeTagEl.style.display = 'inline-block'; }
+              else { modeTagEl.textContent = ''; modeTagEl.style.display = 'none'; }
+            }
+            setTxt('st-wh-home-umask', p.userMask);
+            setTxt('st-wh-home-cmask', p.charMask);
+            setTxt('st-wh-home-scene', p.scene);
+            const setBar = function (fillId, numId, v) {
+              const parsed = parseInt(String(v === undefined || v === null ? '' : v).replace(/[^0-9-]/g, ''), 10);
+              const val = isNaN(parsed) ? 100 : Math.max(0, Math.min(100, parsed));
+              const fillEl = hostDoc.getElementById(fillId);
+              if (fillEl) {
+                const prevVal = appState['_prev_' + fillId];
+                appState['_prev_' + fillId] = val;
+                if (prevVal !== undefined && val < prevVal) {
+                  fillEl.classList.remove('hit');
+                  void fillEl.offsetWidth;
+                  fillEl.classList.add('hit');
+                }
+                fillEl.style.width = val + '%';
+                if (val <= 30) fillEl.classList.add('low'); else fillEl.classList.remove('low');
+              }
+              const numEl = hostDoc.getElementById(numId);
+              if (numEl) numEl.textContent = val + '/100';
+            };
+            setBar('st-wh-hp-fill', 'st-wh-hp-num', p.hp);
+            setBar('st-wh-sp-fill', 'st-wh-sp-num', p.sp);
+            const condVal = (p.cond || '').trim() || '正常';
+            const condChip = hostDoc.getElementById('st-wh-home-cond');
+            if (condChip) {
+              const bad = /重伤|中毒|感染|昏迷|濒死|休克|骨折|失血|流血|濒危|虚弱至极/.test(condVal);
+              const warn = /轻伤|受伤|擦伤|疲惫|疲劳|虚弱|饥饿|口渴|透支|乏力|宿醉|失眠|疼痛|发烧|低烧|不适|头晕/.test(condVal);
+              condChip.textContent = condVal;
+              condChip.className = 'st-wh-cond-chip ' + (bad ? 'lv-bad' : (warn ? 'lv-warn' : 'lv-ok'));
+            }
+            setTxt('st-wh-home-date', (p.date || '').trim() || '未记录');
+            setTxt('st-wh-home-desire', p.desire || '未明');
+
+            const tiSpan = hostDoc.getElementById('st-wh-home-titles');
+            if (tiSpan) {
+              const all = (Array.isArray(p.cleared) ? p.cleared : []).filter(function (x) { return x && x.title; });
+              if (!all.length) {
+                tiSpan.textContent = '暂无称号';
+                tiSpan.style.cursor = 'default';
+                tiSpan.title = '';
+                tiSpan.onclick = null;
+              } else {
+                let tidx = parseInt(appState.ui.titleIdx, 10);
+                if (!isFinite(tidx) || tidx < 0) tidx = 0;
+                tidx = tidx % all.length;
+                appState.ui.titleIdx = tidx;
+                const cur = all[tidx] || {};
+                tiSpan.innerHTML = '<span class="st-wh-album-title-pill">「' + esc(cur.title || '') + '」</span>'
+                  + (all.length > 1 ? '<span class="st-wh-title-count">' + (tidx + 1) + '/' + all.length + ' ⇄</span>' : '');
+                tiSpan.title = all.length > 1 ? ('来自副本：' + (cur.world || '未知') + '（点击切换称号）') : ('来自副本：' + (cur.world || '未知'));
+                if (all.length > 1) {
+                  tiSpan.style.cursor = 'pointer';
+                  tiSpan.onclick = function (ev) {
+                    ev.stopPropagation();
+                    appState.ui.titleIdx = (tidx + 1) % all.length;
+                    saveState();
+                    renderAllViews();
+                  };
+                } else {
+                  tiSpan.style.cursor = 'default';
+                  tiSpan.onclick = null;
+                }
+              }
+            }
+
+            const chkNative = hostDoc.getElementById('st-wh-chk-native');
+            const chkBall = hostDoc.getElementById('st-wh-chk-ball');
+            if (chkNative) chkNative.checked = !!appState.ui.showNativeBtn;
+            if (chkBall) chkBall.checked = !!appState.ui.showFloatBall;
+            const chkChatOnly = hostDoc.getElementById('st-wh-chk-chatonly');
+            if (chkChatOnly) chkChatOnly.checked = appState.ui.chatOnly !== false;
+
+            // 罗盘：折叠摘要
+            const foldV = function (id, txt) {
+              const el = hostDoc.getElementById(id);
+              if (el) el.textContent = txt || '—';
+            };
+            foldV('st-wh-fold-v1', selectedCompass.mode);
+            foldV('st-wh-fold-v2', selectedCompass.customRelation || selectedCompass.relation);
+            foldV('st-wh-fold-v3', selectedCompass.customPlacement || selectedCompass.placement);
+            foldV('st-wh-fold-v4', selectedCompass.world);
+            foldV('st-wh-fold-v5', selectedCompass.customGenre || selectedCompass.genre);
+
+            // 罗盘：模式
+            const modesBox = hostDoc.getElementById('st-wh-compass-modes');
+            if (modesBox) {
+              modesBox.innerHTML = MODES_LIST.map(function (m) {
+                return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.mode === m.name ? 'selected' : '') + '" data-mode="' + esc(m.name) + '"><strong>' + esc(m.name) + '</strong><span class="tag">' + esc(m.desc) + '</span></button>';
+              }).join('');
+              modesBox.querySelectorAll('.st-wh-item-btn').forEach(function (btn) {
+                btn.onclick = function () {
+                  selectedCompass.mode = btn.getAttribute('data-mode');
+                  renderAllViews();
+                };
+              });
+            }
+
+            // 罗盘：关系
+            const relsBox = hostDoc.getElementById('st-wh-compass-rels');
+            if (relsBox) {
+              relsBox.innerHTML = RELATIONS_LIST.map(function (r) {
+                return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.relation === r.name ? 'selected' : '') + '" data-rel="' + esc(r.name) + '"><strong>' + r.icon + ' ' + esc(r.name) + '</strong></button>';
+              }).join('');
+              relsBox.querySelectorAll('.st-wh-item-btn').forEach(function (btn) {
+                btn.onclick = function () {
+                  selectedCompass.relation = btn.getAttribute('data-rel');
+                  const relInput = hostDoc.getElementById('st-wh-custom-relation');
+                  if (relInput) relInput.value = '';
+                  renderAllViews();
+                };
+              });
+            }
+
+            // 罗盘：落点
+            const placeBox = hostDoc.getElementById('st-wh-compass-placements');
+            if (placeBox) {
+              placeBox.innerHTML = PLACEMENTS_LIST.map(function (r) {
+                return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.placement === r.name ? 'selected' : '') + '" data-place="' + esc(r.name) + '"><strong>' + r.icon + ' ' + esc(r.name) + '</strong></button>';
+              }).join('');
+              placeBox.querySelectorAll('.st-wh-item-btn').forEach(function (btn) {
+                btn.onclick = function () {
+                  selectedCompass.placement = btn.getAttribute('data-place');
+                  const pi = hostDoc.getElementById('st-wh-custom-placement');
+                  if (pi) pi.value = '';
+                  renderAllViews();
+                };
+              });
+            }
+
+            // 罗盘：世界
+            const worldsBox = hostDoc.getElementById('st-wh-compass-worlds');
+            if (worldsBox) {
+              worldsBox.innerHTML = WORLDS_LIST.map(function (w) {
+                return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.world === w.name ? 'selected' : '') + '" data-world="' + esc(w.name) + '"><strong>' + w.icon + ' ' + esc(w.name) + '</strong><span class="tag">' + esc(w.tag) + '</span></button>';
+              }).join('') + '<button type="button" class="st-wh-item-btn" id="st-wh-compass-rand-btn" style="background:var(--wh-fill);border-color:var(--wh-text2);"><strong>🎲 随机副本 + 随机关系</strong><span class="tag">手气不错</span></button>';
+
+              worldsBox.querySelectorAll('.st-wh-item-btn[data-world]').forEach(function (btn) {
+                btn.onclick = function () {
+                  selectedCompass.world = btn.getAttribute('data-world');
+                  selectedCompass.picked = true;
+                  const c = hostDoc.getElementById('st-wh-custom-world-input');
+                  if (c) c.value = '';
+                  renderAllViews();
+                };
+              });
+              const randBtn = hostDoc.getElementById('st-wh-compass-rand-btn');
+              if (randBtn) {
+                randBtn.onclick = function () {
+                  const rw = WORLDS_LIST[Math.floor(Math.random() * WORLDS_LIST.length)];
+                  const rr = RELATIONS_LIST[Math.floor(Math.random() * RELATIONS_LIST.length)];
+                  const pp = PLACEMENTS_LIST[Math.floor(Math.random() * PLACEMENTS_LIST.length)];
+                  const gg = GENRES_LIST[Math.floor(Math.random() * (GENRES_LIST.length - 1))];
+                  selectedCompass.world = rw.name;
+                  selectedCompass.relation = rr.name;
+                  selectedCompass.placement = pp.name;
+                  selectedCompass.genre = gg.name;
+                  selectedCompass.customGenre = '';
+                  const gi2 = hostDoc.getElementById('st-wh-custom-genre');
+                  if (gi2) gi2.value = '';
+                  const pi2 = hostDoc.getElementById('st-wh-custom-placement');
+                  if (pi2) pi2.value = '';
+                  const c = hostDoc.getElementById('st-wh-custom-world-input');
+                  if (c) c.value = '';
+                  const rel = hostDoc.getElementById('st-wh-custom-relation');
+                  if (rel) rel.value = '';
+                  renderAllViews();
+                  showToast('🎲 已随机：' + rw.name + ' + ' + pp.name + ' + ' + rr.name + ' + ' + gg.name);
+                };
+              }
+            }
+
+            // 罗盘：原作类型（4-4-3 十一格）
+            const genresBox = hostDoc.getElementById('st-wh-compass-genres');
+            if (genresBox) {
+              const curGenre = selectedCompass.customGenre || selectedCompass.genre;
+              genresBox.innerHTML = GENRES_LIST.map(function (g) {
+                return '<button type="button" class="st-wh-gbtn' + (curGenre === g.name ? ' on' : '') + '" data-genre="' + esc(g.name) + '"><span>' + g.icon + '</span><span>' + esc(g.name) + '</span></button>';
+              }).join('');
+              genresBox.querySelectorAll('.st-wh-gbtn').forEach(function (btn) {
+                btn.onclick = function () {
+                  selectedCompass.genre = btn.getAttribute('data-genre');
+                  const gi = hostDoc.getElementById('st-wh-custom-genre');
+                  if (gi) gi.value = '';
+                  selectedCompass.customGenre = '';
+                  renderAllViews();
+                };
+              });
+            }
+
+            // 副本未结算时锁住罗盘，防止误开新世界
+            const locked = inInstance();
+            const lockBox = hostDoc.getElementById('st-wh-compass-lock');
+            if (lockBox) {
+              lockBox.style.display = locked ? 'block' : 'none';
+              if (locked) {
+                lockBox.innerHTML = '⚠️ 当前副本还没结算，不能开启新的平行世界。<br>先结算脱离，再挑下一个世界。<br>' +
+                  '<button type="button" class="st-wh-mini-btn" id="st-wh-compass-settle" style="margin-top:8px;">立即结算脱离（一键直发）</button>' +
+                  '<button type="button" class="st-wh-mini-btn gray" id="st-wh-compass-unlock" style="margin-top:8px;margin-left:6px;">其实我还没进世界</button>';
+                const ub = lockBox.querySelector('#st-wh-compass-unlock');
+                if (ub) {
+                  ub.onclick = function () {
+                    clearInstanceData(appState.player);   // 别再只清一半，留着旧进度和委托会穿透到下一个副本
+                    appState.player.world = '暂未进入副本';
+                    appState.player.status = '原主世界·待机中';
+                    // 关键：状态位不翻回来，罗盘永远显示「已在副本中」
+                    appState.player.inst = false;
+                    appState.player._lastWorld = '';
+                    saveState();
+                    renderAllViews();
+                    showToast('🔓 已解锁，可以挑世界了');
+                  };
+                }
+                const sb = lockBox.querySelector('#st-wh-compass-settle');
+                if (sb) {
+                  sb.onclick = function () {
+                    armSettle(this, function () {
+                      sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 返回主世界进入副本前的那一秒', true);
+                    });
+                  };
+                }
+              }
+            }
+            ['st-wh-compass-modes', 'st-wh-compass-rels', 'st-wh-compass-placements', 'st-wh-compass-worlds', 'st-wh-compass-genres', 'st-wh-custom-relation', 'st-wh-custom-placement', 'st-wh-custom-genre', 'st-wh-compass-composer'].forEach(function (id) {
+              const el = hostDoc.getElementById(id);
+              if (el) el.classList.toggle('st-wh-locked', locked);
+            });
+
+            // 外观：主题
+            const wrapTheme = hostDoc.getElementById('st-wh-modal-wrap');
+            const curTheme = (appState.ui && appState.ui.theme) || 'purple';
+            if (wrapTheme) wrapTheme.setAttribute('data-theme', curTheme);
+            try {
+              const rootEl = (hostDoc && hostDoc.documentElement) || document.documentElement;
+              if (rootEl) {
+                if (curTheme === 'purple') rootEl.removeAttribute('data-wh-theme');
+                else rootEl.setAttribute('data-wh-theme', curTheme);
+              }
+            } catch (e) {}
+            const themeBox = hostDoc.getElementById('st-wh-theme-pick');
+            if (themeBox) {
+              themeBox.innerHTML = THEME_LIST.map(function (t) {
+                return '<button type="button" class="st-wh-gbtn' + (curTheme === t.id ? ' on' : '') + '" data-theme-id="' + t.id + '"><span>' + esc(t.name) + '</span><span style="font-size:9px;opacity:.75;">' + esc(t.desc) + '</span></button>';
+              }).join('');
+              themeBox.querySelectorAll('.st-wh-gbtn').forEach(function (btn) {
+                btn.onclick = function () {
+                  appState.ui.theme = btn.getAttribute('data-theme-id');
+                  saveState();
+                  renderAllViews();
+                  showToast('🎨 已换配色');
+                };
+              });
+            }
+
+            updateCompassPreview();
+
+            // 委托
+            setTxt('st-wh-q-main-title', p.mainQuestTitle);
+            setTxt('st-wh-q-main-desc', p.mainQuestDesc);
+            const _mq = Math.max(0, Math.min(100, parseInt(p.mainQuestProgress, 10) || 0));
+            setTxt('st-wh-q-main-reward', _mq + '/100');
+            const _mqf = hostDoc.getElementById('st-wh-main-fill');
+            if (_mqf) _mqf.style.width = _mq + '%';
+            setTxt('st-wh-sub-count', p.subs.filter(function (s) {
+              return s && !s.stale && !/已完成|已过期/.test(String(s.status || ''));
+            }).length);
+            setTxt('st-wh-pool-count', p.pool.length);
+
+            const subList = hostDoc.getElementById('st-wh-sub-list');
+            if (subList) {
+              if (!p.subs.length) {
+                subList.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">还没有接取支线。去下面挑一条，或者先打听消息刷新。</div>';
+              } else {
+                subList.innerHTML = p.subs.map(function (s, i) {
+                  var st = String(s.status || '进行中');
+                  var clock = subClock(s);
+                  if (clock.expired && !/已完成/.test(st)) st = '已过期';
+                  var isDone = /已完成/.test(st);
+                  var canClaim = /可交付/.test(st) && !clock.expired;
+                  var deadline = /作废|失败|超时|已过期/.test(st);
+                  var clockTxt = subClockLabel(s);
+                  var actBtn = isDone
+                    ? '<button type="button" class="st-wh-mini-btn gray" disabled>已完成</button>'
+                    : (canClaim
+                      ? '<button type="button" class="st-wh-mini-btn amber" data-claim="' + i + '">领奖</button>'
+                      : (deadline
+                        ? '<button type="button" class="st-wh-mini-btn gray" disabled>已过期</button>'
+                        : '<button type="button" class="st-wh-mini-btn gray" data-lock="' + i + '">待完成</button>'));
+                  var cardCls = 'st-wh-quest-card' + (canClaim ? ' diff-easy' : (deadline ? ' diff-hard' : ''));
+                  return '<div class="' + cardCls + '" style="margin-bottom:8px;display:flex;flex-direction:row;align-items:stretch;gap:10px;">' +
+                    '<div style="flex:1 1 auto;min-width:0;">' +
+                      '<div class="st-wh-quest-title" style="display:block;margin-bottom:6px;">🔹 ' + esc(s.desc) + '</div>' +
+                      (s.detail ? '<div style="margin-bottom:6px;font-size:11px;color:var(--wh-text2);line-height:1.5;">' + esc(s.detail) + '</div>' : '') +
+                      (function () {
+                        var chipColor = canClaim ? 'var(--wh-green-ink)' : (deadline ? 'var(--wh-red-dark)' : 'var(--wh-text2)');
+                        var chipBg = canClaim ? 'var(--wh-green-bg)' : (deadline ? 'var(--wh-pink-bg)' : 'var(--wh-fill)');
+                        var chipBd = canClaim ? 'var(--wh-green)' : (deadline ? 'var(--wh-pink-bg)' : 'var(--wh-fill)');
+                        return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">' +
+                          '<span style="display:inline-block;padding:2px 9px;border-radius:11px;font-size:11px;line-height:1.5;letter-spacing:.5px;border:1px solid ' + chipBd + ';background:' + chipBg + ';color:' + chipColor + ';box-shadow:0 1px 0 rgba(0,0,0,.06) inset;">' + esc(st) + '</span>' +
+                          '<span style="font-size:12px;color:var(--wh-text2);">奖励 ' + esc(s.reward || '—') + '</span>' +
+                          (clockTxt ? '<span style="font-size:11px;color:' + (clock.expired ? 'var(--wh-red-dark)' : 'var(--wh-text2)') + ';">' + esc(clockTxt) + '</span>' : '') +
+                          '</div>';
+                      })() +
+                    '</div>' +
+                    '<div style="flex:0 0 auto;display:flex;flex-direction:column;justify-content:center;gap:6px;min-width:76px;">' +
+                      actBtn +
+                      '<button type="button" class="st-wh-mini-btn gray" data-drop="' + i + '">放弃</button>' +
+                    '</div>' +
+                    '</div>';
+                }).join('');
+                subList.querySelectorAll('[data-claim]').forEach(function (btn) {
+                  btn.onclick = function () { claimCommission(Number(btn.getAttribute('data-claim'))); };
+                });
+                subList.querySelectorAll('[data-lock]').forEach(function (btn) {
+                  btn.onclick = function () { showToast('⚠️ 还没到可交付状态，等剧情推进'); };
+                });
+                subList.querySelectorAll('[data-drop]').forEach(function (btn) {
+                  btn.onclick = function () { dropCommission(Number(btn.getAttribute('data-drop'))); };
+                });
+              }
+            }
+
+            const poolList = hostDoc.getElementById('st-wh-pool-list');
+            if (poolList) {
+              if (!p.pool.length) {
+                poolList.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">当前没有可接委托。点下方按钮在附近打听消息。</div>';
+              } else {
+                poolList.innerHTML = p.pool.map(function (q, i) {
+                  const big = isBigQuest(q.diff);
+                  const diffCls = big ? 'diff-hard' : (/狗血|寻常/.test(String(q.diff || '')) ? 'diff-mid' : 'diff-easy');
+                  const head = big
+                    ? '<span class="st-wh-quest-title">🌊 风浪越大鱼越大</span>'
+                    : '<span class="st-wh-quest-title">📜 ' + esc(q.title) + '</span>';
+                  const meta = big
+                    ? '<div class="st-wh-quest-meta"><span>内容：接了才知道</span><span>报酬：' + esc(q.reward) + '星币</span><span>时效：' + esc(q.expire) + '</span></div>'
+                    : ('<div class="st-wh-quest-meta"><span>难度：' + esc(q.diff) + '</span><span>奖励：' + esc(q.reward) + '星币</span><span>时效：' + esc(q.expire) + '</span></div>' +
+                      (q.detail ? '<div style="margin-top:5px;font-size:11px;color:var(--wh-text2);line-height:1.5;">' + esc(q.detail) + '</div>' : ''));
+                  return '<div class="st-wh-quest-card ' + diffCls + '" style="margin-bottom:8px;">' +
+                    '<div class="st-wh-quest-top">' + head +
+                    '<button type="button" class="st-wh-mini-btn" data-accept="' + i + '">接取</button></div>' +
+                    meta +
+                    '</div>';
+                }).join('');
+                poolList.querySelectorAll('[data-accept]').forEach(function (btn) {
+                  btn.onclick = function () { acceptCommission(Number(btn.getAttribute('data-accept'))); };
+                });
+              }
+            }
+
+            // 世界概述（靠 LORE 行驱动；玩家锁过就以玩家为准）
+            const setLore = function (id, v) {
+              const el = hostDoc.getElementById(id);
+              if (el) el.textContent = v || '—';
+            };
+            const lore = p.lore || {};
+            setLore('st-wh-lore-world', lore.world || '还没有世界档案。进副本后由 001 交代。');
+            setLore('st-wh-lore-fault', lore.fault);
+            setLore('st-wh-lore-end', lore.end);
+            const loreBrief = hostDoc.getElementById('st-wh-lore-brief');
+            if (loreBrief) {
+              const w = String(lore.world || '').replace(/\s+/g, '');
+              loreBrief.textContent = w ? (w.slice(0, 14) + (w.length > 14 ? '…' : '')) : '未建立';
+            }
+            const loreEditBtn = hostDoc.getElementById('st-wh-lore-edit');
+            if (loreEditBtn) loreEditBtn.textContent = (appState.flags && appState.flags.loreLocked) ? '🔒 已锁定' : '✎ 编辑';
+
+            // 人物雷达
+            const npcBox = hostDoc.getElementById('st-wh-npc-list');
+            if (npcBox) {
+              const list = Array.isArray(p.npcList) ? p.npcList.slice() : [];
+              const goneRe = /离场|离开|失联|死亡|已故|不在|失踪/;
+              if (!list.length) {
+                npcBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">册子还是空的。等这一程里出现第一个值得记住的人。</div>';
+              } else {
+                const gpsOn = !!(appState.flags && appState.flags.gps);
+                const lockTip = hostDoc.getElementById('st-wh-npc-lock-tip');
+                if (lockTip) lockTip.style.display = gpsOn ? 'none' : 'block';
+                const cardHtml = function (n) {
+                  const st = String(n.state || '在场');
+                  const gone = goneRe.test(st);
+                  const dead = /死亡|已故|殒/.test(st);
+                  const rel = String(n.attitude || n.relation || '');
+                  let relCls = 'rel-mid';
+                  let relWord = '中立';
+                  if (/敌|仇|恨|杀意|对立|算计|利用|提防你|想杀/.test(rel)) { relCls = 'rel-bad'; relWord = '敌对'; }
+                  else if (/警惕|冷淡|怀疑|戒备|存疑|疏离|提防|观望|观察|试探|躲着/.test(rel)) { relCls = 'rel-warn'; relWord = '警惕'; }
+                  else if (/亲近|友好|信任|信赖|亲密|仰慕|喜欢|爱慕|深厚|相依|托付|护着/.test(rel)) { relCls = 'rel-good'; relWord = '亲近'; }
+                  const axis = (gpsOn && (n.persona || n.want || n.attitude))
+                    ? '<div class="st-wh-npc-axis">' +
+                        (n.persona ? '<div class="st-wh-npc-arow"><b>脾性</b><span>' + esc(n.persona) + '</span></div>' : '') +
+                        (n.want ? '<div class="st-wh-npc-arow"><b>想要</b><span>' + esc(n.want) + '</span></div>' : '') +
+                        (n.attitude ? '<div class="st-wh-npc-arow"><b>对你</b><span>' + esc(n.attitude) + '</span></div>' : '') +
+                      '</div>'
+                    : '';
+                  const locLine = gpsOn
+                    ? ('<div class="st-wh-npc-loc">📍 ' + esc(n.location || '行踪不明') +
+                       ' <span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(gone ? '不在场·' + st : '在场') + '</span></div>')
+                    : ('<div class="st-wh-npc-loc">📍 ???' +
+                       ' <span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(st) + '</span>' +
+                       ' <span style="color:var(--wh-brown-mid);">· 方位与动向未解锁</span></div>');
+                  const noteLine = (gpsOn && n.note) ? '<div class="st-wh-npc-note">' + esc(n.note) + '</div>' : '';
+                  const planLine = (gpsOn && n.plan) ? '<div class="st-wh-npc-note">接下来：' + esc(n.plan) + '</div>' : '';
+                  const secretLine = (gpsOn && n.secret) ? '<div class="st-wh-npc-note" style="color:var(--wh-red-dark);border-left:2px solid var(--wh-pink);padding-left:6px;">你隐约察觉：' + esc(n.secret) + '</div>' : '';
+                  const av = (appState.avatars && appState.avatars[n.name]) || '';
+                  const avaInner = av
+                    ? (/^https?:|^data:/.test(av) ? '<img src="' + esc(av) + '" alt="" />' : esc(av))
+                    : esc(String(n.name || '?').slice(0, 1));
+                  return '<div class="st-wh-npc-card' + (gone ? ' gone' : '') + (gpsOn ? '' : ' locked') + '">' +
+                    '<button type="button" class="st-wh-npc-ava" data-ava="' + esc(n.name || '') + '" title="点一下换头像">' + avaInner + '</button>' +
+                    '<div class="st-wh-npc-main">' +
+                    '<div class="st-wh-npc-head">' +
+                    '<span class="st-wh-npc-name' + (dead ? ' dead' : '') + '">' + esc(n.name || '未知') + '</span>' +
+                    (gpsOn ? '<span class="st-wh-npc-rel ' + relCls + '">' + relWord + '</span>' : '') +
+                    '</div>' +
+                    '<div class="st-wh-npc-role">' + esc(n.role || '身份不明') + '</div>' +
+                    axis +
+                    '<div class="st-wh-npc-foot">' + locLine + noteLine + planLine + secretLine + '</div>' +
+                    '</div></div>';
+                };
+                const sorted = list.slice().sort(function (a, b) {
+                  return (goneRe.test(String(a.state || '')) ? 1 : 0) - (goneRe.test(String(b.state || '')) ? 1 : 0);
+                });
+                npcBox.innerHTML = sorted.map(cardHtml).join('');
+                npcBox.querySelectorAll('[data-ava]').forEach(function (b) {
+                  b.onclick = function () { openAvatarPicker(b.getAttribute('data-ava')); };
+                });
+              }
+              const cntEl = hostDoc.getElementById('st-wh-npc-count');
+              if (cntEl) {
+                const onCnt = list.filter(function (n) { return !goneRe.test(String(n.state || '')); }).length;
+                cntEl.textContent = '同场 ' + onCnt + ' 人 · 共 ' + list.length + ' 人';
+              }
+            }
+
+            // 商城：支持“静默买进背包”与“当场买并触发AI演绎”
+            const sysShopBox = hostDoc.getElementById('st-wh-shop-system');
+            if (sysShopBox) {
+              sysShopBox.innerHTML = SYSTEM_SHOP.map(function (item, si) {
+                const owned = item.unlock && appState.flags && appState.flags[item.unlock];
+                const btns = item.box
+                  ? '<button type="button" class="st-wh-mini-btn box" data-open-box="' + si + '">拆一个（' + item.price + '星币）</button>'
+                  : (item.unlock
+                    ? (owned
+                      ? '<button type="button" class="st-wh-mini-btn gray" disabled>已开通</button>'
+                      : '<button type="button" class="st-wh-mini-btn amber" data-unlock="' + si + '">付 ' + item.price + ' 星币开通</button>')
+                    : ('<button type="button" class="st-wh-mini-btn" data-buy-bag="' + si + '">买进行囊（静默）</button>' +
+                      '<button type="button" class="st-wh-mini-btn amber" data-buy-now="' + si + '">购买并立即触发</button>'));
+                return '<div class="st-wh-item-btn" style="cursor:default;">' +
+                  '<strong>' + item.icon + ' ' + esc(item.name) + '（' + item.price + '星币）</strong>' +
+                  '<span class="tag">' + esc(item.desc) + '</span>' +
+                  '<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">' + btns +
+                  '</div></div>';
+              }).join('');
+              sysShopBox.querySelectorAll('[data-buy-bag]').forEach(function (btn) {
+                btn.onclick = function () {
+                  const it = SYSTEM_SHOP[Number(btn.getAttribute('data-buy-bag'))];
+                  if (it) buyLocal(it.name, it.price, -1, false);
+                };
+              });
+              sysShopBox.querySelectorAll('[data-buy-now]').forEach(function (btn) {
+                btn.onclick = function () {
+                  const it = SYSTEM_SHOP[Number(btn.getAttribute('data-buy-now'))];
+                  if (it) buyLocal(it.name, it.price, -1, true);
+                };
+              });
+              sysShopBox.querySelectorAll('[data-open-box]').forEach(function (btn) {
+                btn.onclick = function () { openBlindBox(); };
+              });
+              sysShopBox.querySelectorAll('[data-unlock]').forEach(function (btn) {
+                btn.onclick = function () { buyUnlock(SYSTEM_SHOP[Number(btn.getAttribute('data-unlock'))]); };
+              });
+            }
+
+            const saleBox = hostDoc.getElementById('st-wh-shop-sale');
+            if (saleBox) {
+              saleBox.innerHTML = p.sale.length
+                ? '<div class="st-wh-grid">' + p.sale.map(function (x, i) {
+                  return '<button type="button" class="st-wh-item-btn" data-sale="' + i + '">' +
+                    '<strong>⌛ ' + esc(x.name) + '（' + esc(x.price || '?') + '星币）</strong>' +
+                    '<span class="tag">' + esc(x.desc || '') + '</span>' +
+                    '<span class="tag">剩余上架：' + esc(x.expire || '不限') + '</span>' +
+                    '<span class="tag buy-hint">点击静默买进行囊</span></button>';
+                }).join('') + '</div><div class="st-wh-hint" style="margin-top:6px;">限时商品只有上架时间限制，买到手就是你的，不会过期。</div>'
+                : '<div class="st-wh-card" style="color:var(--wh-text2);">当前没有限时上架的商品。刷新面板或推进剧情后可能会出现。</div>';
+              saleBox.querySelectorAll('[data-sale]').forEach(function (btn) {
+                btn.onclick = function () {
+                  const si = Number(btn.getAttribute('data-sale'));
+                  const it = p.sale[si];
+                  if (it) buyLocal(it.name, it.price, si, false);
+                };
+              });
+            }
+
+            // 行囊
+            const bagBox = hostDoc.getElementById('st-wh-bag-slots');
+            const bagPreview = hostDoc.getElementById('st-wh-bag-preview');
+            const bagEditInput = hostDoc.getElementById('st-wh-bag-edit-input');
+            if (bagBox) {
+              bagBox.innerHTML = p.bag.map(function (item, idx) {
+                const numStr = String(idx + 1).padStart(2, '0');
+                const isEmpty = !item || item === '空置格';
+                const isKey = !isEmpty && isKeyPropItem(item);
+                return '<div class="st-wh-bag-slot ' + (selectedBagIndex === idx ? 'selected' : '') + (isKey ? ' limited' : '') + '" data-bidx="' + idx + '">' +
+                  '<span style="font-size:10px;color:var(--wh-text);">[' + numStr + ']' + (isKey ? ' ⭐关键' : '') + '</span>' +
+                  '<span style="color:' + (isEmpty ? 'var(--wh-text2)' : 'var(--wh-ink2)') + ';">' + esc(isEmpty ? '空置格' : item) + '</span></div>';
+              }).join('');
+              bagBox.querySelectorAll('.st-wh-bag-slot').forEach(function (slot) {
+                slot.onclick = function () {
+                  selectedBagIndex = Number(slot.getAttribute('data-bidx'));
+                  renderAllViews();
+                };
+              });
+            }
+            const curBagItem = p.bag[selectedBagIndex] || '空置格';
+            if (bagEditInput && hostDoc.activeElement !== bagEditInput) bagEditInput.value = curBagItem;
+            if (bagPreview && hostDoc.activeElement !== bagPreview) {
+              bagPreview.value = (curBagItem === '空置格')
+                ? '[查看行囊]\n[来源]: 行囊第 ' + (selectedBagIndex + 1) + ' 格'
+                : '[使用道具]\n[名称]: ' + curBagItem + '\n[来源]: 行囊第 ' + (selectedBagIndex + 1) + ' 格\n[要演]: 这个道具用下去的效果与周围人的反应';
+            }
+
+            // 系统 001
+            const persona = p.sys && p.sys.persona ? p.sys.persona : '毒舌';
+            setTxt('st-wh-sys-persona', persona);
+            const personaObj = PERSONAS.find(function (x) { return x.name === persona; }) || PERSONAS[3];
+            setTxt('st-wh-sys-line', personaObj.line);
+            setTxt('st-wh-persona-brief', persona);
+
+            // 001 头像（也走通用头像器）
+            const sysAva = hostDoc.getElementById('st-wh-sys-avatar');
+            if (sysAva) {
+              const av = avatarOf('001');
+              if (av && /^https?:|^data:/.test(av)) sysAva.innerHTML = '<img src="' + esc(av) + '" alt="" />';
+              else sysAva.textContent = av || '01';
+              sysAva.onclick = function () { openAvatarPicker('001'); };
+            }
+            const personaList = hostDoc.getElementById('st-wh-persona-list');
+            if (personaList) {
+              personaList.innerHTML = PERSONAS.map(function (x) {
+                return '<button type="button" class="st-wh-item-btn ' + (persona === x.name ? 'selected' : '') + '" data-persona="' + x.name + '"><strong>' + x.name + '</strong><span class="tag">' + esc(x.line) + '</span></button>';
+              }).join('');
+              personaList.querySelectorAll('[data-persona]').forEach(function (btn) {
+                btn.onclick = function () {
+                  const nextPersona = btn.getAttribute('data-persona');
+                  p.sys = Object.assign({}, p.sys || {}, { code: '001', persona: nextPersona });
+                  addPending('[切换001口吻]\n[性格]: ' + nextPersona);
+                  saveState();
+                  renderAllViews();
+                  showToast('🤖 001 已切换为「' + nextPersona + '」口吻（已静默挂载）');
+                };
+              });
+            }
+
+            renderApiList();
+          }
+
+          // ============================================================
+          // v0.3.0 局内论坛
+          // ============================================================
+          function forumState() {
+            if (!appState.forum || typeof appState.forum !== 'object') appState.forum = { posts: [], buzz: 0 };
+            if (!Array.isArray(appState.forum.posts)) appState.forum.posts = [];
+            if (!appState.forum.nextId) appState.forum.nextId = 1;
+            // 老存档里的帖子没有 id，会导致「点不开」——顺手补上
+            appState.forum.posts.forEach(function (p) {
+              if (!p || typeof p !== 'object') return;
+              if (typeof p.id !== 'number' || isNaN(p.id)) p.id = appState.forum.nextId++;
+              if (!Array.isArray(p.replies)) p.replies = [];
+            });
+            return appState.forum;
+          }
+
+          // 轰动度：通关与完成支线累加，决定论坛里会不会有人议论你
+          function forumBuzz() {
+            const p = appState.player || {};
+            const doneSubs = (p.subs || []).filter(function (x) { return /已完成/.test(String(x.status || '')); }).length;
+            const cleared = (p.cleared || []).length;
+            return cleared * 40 + doneSubs * 8;
+          }
+
+          function forumCtx() {
+            const p = appState.player || {};
+            const subs = (p.subs || []).filter(function (x) { return !x.stale && !/已完成|已过期/.test(String(x.status || '')); });
+            const lines = [];
+            lines.push('世界：' + (p.world || '未进入副本'));
+            lines.push('身份：' + (p.userMask || '未知'));
+            lines.push('场景：' + (p.scene || '—'));
+            lines.push('第 ' + (p.round || 0) + ' 轮');
+            if (p.mainQuestTitle && p.mainQuestTitle !== '暂无主线') lines.push('主线：' + p.mainQuestTitle + '（气运 ' + (p.mainQuestProgress || 0) + '/100）');
+            if (subs.length) lines.push('手头支线：' + subs.map(function (x) { return x.desc; }).join('；'));
+            const npcs = (p.npcList || []).slice(0, 4).map(function (n) { return n.name + '(' + (n.role || '') + ')'; });
+            if (npcs.length) lines.push('相关人物：' + npcs.join('、'));
+            lines.push('轰动度：' + forumBuzz());
+            return lines.join('\n');
+          }
+
+          // 论坛刷新锁（之前被误删过，导致点刷新直接抛 ReferenceError、看着像毫无反应）
+          let _forumBusy = false;
+
+          const FORUM_TOPICS = ['求组队', '找道具', '避雷某个副本', '招募同路人', '吐槽系统抠门', '晒战绩', '问路', '打听某个 NPC 的底细', '自嘲翻车', '求情报', '求代购', '发牢骚'];
+          const FORUM_WORLDS = ['民国谍战', '西幻魔幻', '仙侠修真', '丧尸末日', '校园日常', '赛博都市', '灵异怪谈', '宫廷宅斗', '星际殖民', '武侠江湖', '都市异能', '恐怖游乐园', '克苏鲁', '蒸汽朋克', '末世废土', '古代宫廷'];
+
+          function pickSome(arr, n) {
+            const pool = arr.slice(), out = [];
+            while (out.length < n && pool.length) out.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+            return out;
+          }
+
+          const FORUM_SYS = '你是「快穿局内部论坛」的发帖引擎。论坛成员是被派往不同世界做任务的宿主——一个世界只有一个人，彼此不在同一个世界，只能靠这个论坛交换消息。语气像贴吧+微博：口语、爱吐槽、爱爆料、常有标题党和缩写。\n'
+            + '硬性要求：\n'
+            + '1. 绝大多数帖子与「我」无关——别的世界的八卦、求助、避雷、换道具、纯灌水。\n'
+            + '2. 既然不在同一个世界，禁止出现「帮我带句话给某地某人」「替我去某处跑一趟」这种同世界跑腿委托。悬赏只可能是跨世界情报交换：问某个副本的规矩、人物、地形，求经验，换道具，或者买情报。\n'
+            + '3. 只有当「轰动度」不低于 40 时，才允许最多一条帖子提到玩家，形式是指名 @玩家名字（用户消息里会给），并且只能是模糊的二手转述，不许知道玩家真实身份。\n'
+            + '4. 每条帖子 1 个标签，从「爆料 / 求助 / 避雷 / 悬赏 / 灌水 / 招人」里选。\n'
+            + '5. 顺便给 2 到 4 条名册变动（别的宿主这一轮赚了或赔了星币），用来驱动排行榜。只写真实存在的编号。\n'
+            + '6. 只输出 JSON，不要解释。格式：\n'
+            + '{"posts":[{"author":"037 宿主","title":"标题","body":"正文两三句","tag":"悬赏","likes":12,"replies":[{"a":"昵称","t":"一句话"}]}],"shifts":[{"id":"037","delta":120,"why":"在民国副本捞了一笔"}]}\n'
+            + '7. 作者池：论坛里绝大多数是没名没姓的散人。每批都要现编新面孔，格式是「三位编号 + 一个外号」，例如「147 咸鱼」「302 铁皮罐头」「688 睡不醒」。编号在 100 到 999 之间随机取，同一批里不许撞号。外号要像真网名，带点人味和毛病，别一律叫「某某宿主」。\n'
+            + '8. 每批最多 1 到 2 条来自固定熟面孔（用户消息里会给在册名册），其余全部是新编的散人。上一批出现过的名字不要再用。\n'
+            + '9. 一次给 6 到 8 条帖子。\n'
+            + '10. 反雷同（这条最容易犯）：用户消息里会列出上一批的题材和名字。这一批的题材必须明显不同，尤其禁止再写「避雷某个古早虐恋本」「男主黑化关地下室」「攻略度卡在 99%」这一整套模板，也禁止换个编号（G-09 变 D-409）就当新帖。名字一个都不许和上一批重复，点赞数也不许照抄。\n'
+            + '11. 标签要分散：6 到 8 条里同一个标签最多 2 条，别一水儿全是避雷或求助。\n'
+            + '12. 至少一半的帖子要发生在玩家没去过的世界——论坛是跨世界的，别都围着当前副本转。点赞数在 3 到 260 之间随手取，别每条都一样。';
+
+          function forumParse(txt) {
+            const raw = extractJson(txt) || txt;
+            let obj = null;
+            try { obj = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { obj = null; }
+            if (!obj || !Array.isArray(obj.posts)) return { posts: [], shifts: [] };
+            const posts = obj.posts.filter(function (x) { return x && x.title; }).map(function (x) {
+              return {
+                title: String(x.title).slice(0, 40),
+                body: String(x.body || '').slice(0, 300),
+                tag: String(x.tag || '灌水').slice(0, 6),
+                author: String(x.author || '匿名').slice(0, 14),
+                likes: parseInt(x.likes, 10) || Math.floor(Math.random() * 40),
+                replies: Array.isArray(x.replies) ? x.replies.filter(function (r) { return r && r.t; }).slice(0, 40).map(function (r) {
+                  return { a: String(r.a || '匿名').slice(0, 14), t: String(r.t).slice(0, 160) };
+                }) : [],
+                mine: false,
+                atMe: false,
+                time: Date.now()
+              };
+            });
+            const _fs = forumState();
+            posts.forEach(function (p) { p.id = _fs.nextId++; });
+            const myName = String((appState.player && appState.player.name) || getNames().user || '').trim();
+            if (myName) {
+              posts.forEach(function (p) {
+                if (p.title.indexOf('@' + myName) >= 0 || p.body.indexOf('@' + myName) >= 0) p.atMe = true;
+              });
+            }
+            const shifts = Array.isArray(obj.shifts) ? obj.shifts.filter(function (s) { return s && s.id; }).slice(0, 4).map(function (s) {
+              return { id: String(s.id).replace(/[^0-9A-Za-z]/g, '').slice(0, 4), delta: parseInt(s.delta, 10) || 0, why: String(s.why || '').slice(0, 24) };
+            }) : [];
+            return { posts: posts, shifts: shifts };
+          }
+
+          function forumRefresh(manual) {
+            const st = forumState();
+            const btn = hostDoc.getElementById('st-wh-forum-refresh');
+            const list = hostDoc.getElementById('st-wh-forum-list');
+            const setBtn = function (busy) {
+              if (!btn) return;
+              btn.disabled = !!busy;
+              btn.textContent = busy ? '刷新中…' : '↻ 刷新版面';
+              btn.style.opacity = busy ? '.6' : '';
+            };
+            const say = function (msg) {
+              if (!list) return;
+              const box = hostDoc.createElement('div');
+              box.className = 'st-wh-forum-err';
+              box.textContent = msg;
+              list.insertBefore(box, list.firstChild);
+            };
+
+            if (_forumBusy) { showToast('论坛正在刷新，稍等'); return; }
+
+            // 没配副 API 就别装作在刷新，直接把话说清楚
+            const cfg = (function () { try { return getActiveApi(); } catch (e) { return null; } })();
+            if (!cfg || !cfg.base || !cfg.key || !cfg.model) {
+              say('副 API 还没配好，论坛拉不到帖子。去「设置」页填好渠道、密钥和模型，再回来点刷新。');
+              showToast('副 API 未配置');
+              return;
+            }
+
+            if (manual) showToast('↻ 正在刷版面…');
+            _forumBusy = true;
+            setBtn(true);
+            const unlock = function () { _forumBusy = false; setBtn(false); };
+            const guard = setTimeout(function () { if (_forumBusy) { unlock(); say('这次等太久了，副 API 没回话，再点一次试试。'); } }, 45000);
+
+            const myName = String((appState.player && appState.player.name) || getNames().user || '').trim() || '我';
+            // 熟面孔也要轮着来：随机抽 6 个，且避开上一批已经露过面的
+            const _usedNick = (st.posts || []).slice(0, 12).map(function (pp) {
+              return pp ? String(pp.author || '').replace(/^\d+\s*/, '').trim() : '';
+            });
+            const _pool = rosterState().filter(function (x) { return _usedNick.indexOf(x.name) < 0; })
+              .map(function (x) { return x.id + ' ' + x.name; });
+            const rosterLine = '在册熟面孔（每批最多用 1~2 个，其余自己编新散人）：' + pickSome(_pool, 6).join('、');
+            const _recent = [], _tops = [], _likes = [];
+            (st.posts || []).slice(0, 12).forEach(function (pp) {
+              if (!pp) return;
+              // 外号单独拆出来，光换编号不换外号也算重复
+              const nick = String(pp.author || '').replace(/^\d+\s*/, '').trim();
+              if (nick && _recent.indexOf(nick) < 0) _recent.push(nick);
+              if (pp.likes) _likes.push(pp.likes);
+            });
+            (st.posts || []).slice(0, 10).forEach(function (pp) {
+              if (!pp) return;
+              const t = String(pp.tag || '') + '·' + String(pp.title || '').replace(/^【[^】]*】/, '').slice(0, 12);
+              if (_tops.indexOf(t) < 0) _tops.push(t);
+            });
+            const recentLine = _recent.length
+              ? ('上一批出现过的外号，这批一个都不许再用（换编号也不行）：' + _recent.join('、'))
+              : '（还没有历史帖子，随便编）';
+            const titleLine = _tops.length
+              ? ('上一批的题材，这批必须换掉，别换个编号就重发：' + _tops.join(' / '))
+              : '';
+            const likeLine = _likes.length ? ('上一批用过这些点赞数，别照抄：' + _likes.join('、')) : '';
+            const dirLine = '本批优先覆盖这些方向：' + pickSome(FORUM_TOPICS, 4).join('、') +
+              '；可涉及这些世界：' + pickSome(FORUM_WORLDS, 4).join('、') + '。' +
+              '（本轮编号 ' + Math.floor(Math.random() * 900000 + 100000) + '，只用于打散，不要写进帖子。）';
+
+            callSecondaryAPI([
+              { role: 'system', content: FORUM_SYS },
+              { role: 'user', content: '当前局内环境：\n' + forumCtx() + '\n我的名字（指名时用 @' + myName + '）：' + myName + '\n轰动度：' + forumBuzz() + '\n' + rosterLine + '\n' + recentLine + '\n' + titleLine + '\n' + likeLine + '\n' + dirLine + '\n\n请生成新一批帖子与名册变动 JSON。' }
+            ], 1800).then(function (txt) {
+              const parsed = forumParse(txt);
+              const posts = parsed.posts;
+              if (!posts.length) {
+                say('拿到回话了，但里面没有能用的帖子，多半是格式跑偏了。再点一次。');
+                showToast('论坛没刷出东西，再试一次');
+                return;
+              }
+              st.posts = posts.concat(st.posts).slice(0, 40);
+              saveState();
+              renderForum();
+              if (parsed.shifts.length) applyRosterShifts(parsed.shifts);
+              const atMe = posts.filter(function (x) { return x.atMe; }).length;
+              showToast('论坛刷新了 ' + posts.length + ' 条' + (atMe ? '，有人 @ 了你' : ''));
+            }).catch(function (e) {
+              const why = (e && e.message) ? e.message : '副 API 无响应';
+              say('刷新失败：' + why);
+              showToast('刷新失败：' + why);
+            }).then(function () {
+              clearTimeout(guard);
+              unlock();
+            });
+          }
+
+          function forumSubmit() {
+            const st = forumState();
+            const ti = hostDoc.getElementById('st-wh-forum-newtitle');
+            const bo = hostDoc.getElementById('st-wh-forum-newbody');
+            if (!ti || !bo) return;
+            const title = (ti.value || '').trim();
+            const body = (bo.value || '').trim();
+            if (!title && !body) { showToast('标题或内容总得写一个'); return; }
+            const post = {
+              id: st.nextId++, title: title || body.slice(0, 18), body: body, tag: '自述',
+              author: '我', likes: 0, replies: [], mine: true, time: Date.now()
+            };
+            st.posts.unshift(post);
+            const full = title + '\n' + body;
+            const atNames = (Array.isArray(appState.player && appState.player.npcList) ? appState.player.npcList : [])
+              .map(function (x) { return x && x.name; })
+              .filter(function (n) { return n && full.indexOf('@' + n) >= 0; });
+            if (atNames.length) {
+              addPending('[论坛@] 我在局内论坛发帖点名了 ' + atNames.join('、') + '（帖子：「' + (title || body.slice(0, 18)) + '」）。下一轮要体现出他们看到了这条帖子，反应要克制，不是立刻跑来见面。', '论坛');
+              showToast('已 @ ' + atNames.join('、') + '，下一轮他们会看到');
+            }
+            ti.value = ''; bo.value = '';
+            const box = hostDoc.getElementById('st-wh-forum-newbox');
+            if (box) box.style.display = 'none';
+            saveState();
+            renderForum();
+            openPostDetail(post.id);
+            showToast('已发帖，等回复…');
+            forumReply(post.id);
+          }
+
+          const _replyBusy = {};
+          const _replyErr = {};
+          function forumReply(pid, isRetry) {
+            const st = forumState();
+            const post = st.posts.filter(function (p) { return p.id === pid; })[0];
+            if (!post) return;
+            const cfg = (function () { try { return getActiveApi(); } catch (e) { return null; } })();
+            if (!cfg || !cfg.base || !cfg.key || !cfg.model) {
+              _replyErr[pid] = '副 API 还没配好，评论区拉不到人。去「设置」里填渠道、密钥和模型。';
+              if (_postOpenId === pid) renderPostDetail();
+              return;
+            }
+            _replyBusy[pid] = true;
+            _replyErr[pid] = '';
+            if (_postOpenId === pid) renderPostDetail();
+            const sys = '你在扮演快穿局内部论坛的围观群众。给下面这条帖子写 2 到 3 条新评论，语气口语、有梗、各不相同，有的阴阳有的认真。'
+              + '如果楼里已经有评论（尤其是楼主的最后一句），要接住那个话头回，别自说自话，也别重复别人说过的意思。'
+              + '作者名用「三位编号 + 外号」的散人写法，不要用已经出现过的名字。'
+              + (isRetry
+                ? '只输出一个 JSON 对象，第一个字符必须是左花括号，形如 {"replies":[{"a":"057 断网人","t":"一句话"}]}。不要输出数组，不要前言，不要代码块。'
+                : '只输出 JSON：{"replies":[{"a":"昵称","t":"一句话"}]}');
+            const usr = '论坛环境：\n' + forumCtx() + '\n\n帖子作者：' + post.author + '\n标题：' + post.title + '\n正文：' + post.body +
+              (post.replies && post.replies.length
+                ? ('\n\n楼里已有的评论（按先后）：\n' + post.replies.slice(-6).map(function (r) { return r.a + '：' + r.t; }).join('\n'))
+                : '');
+            return callSecondaryAPI([{ role: 'system', content: sys }, { role: 'user', content: usr }], 900).then(function (txt) {
+              const obj = extractJson(txt);
+              let arr = null;
+              if (Array.isArray(obj)) arr = obj;
+              else if (obj && Array.isArray(obj.replies)) arr = obj.replies;
+              else if (obj && Array.isArray(obj.posts)) {
+                for (let k = 0; k < obj.posts.length; k++) {
+                  if (obj.posts[k] && Array.isArray(obj.posts[k].replies)) { arr = obj.posts[k].replies; break; }
+                }
+              }
+              // 兜底：正文里散着一组 {"a":..,"t":..} 也认
+              if (!arr || !arr.length) {
+                const m = String(txt || '').match(/\{[^{}]{0,80}"t"\s*:\s*"[^"]*"[^{}]{0,40}\}/g);
+                if (m && m.length) {
+                  arr = m.map(function (s) { try { return JSON.parse(s); } catch (e) { return null; } }).filter(Boolean);
+                }
+              }
+              const clean = (Array.isArray(arr) ? arr : []).filter(function (r) { return r && (r.t || r.text); })
+                .map(function (r) { return { a: String(r.a || r.name || '匿名').slice(0, 14), t: String(r.t || r.text).slice(0, 160) }; })
+                .slice(0, 3);
+              if (!clean.length) {
+                if (!isRetry) return forumReply(pid, true);
+                _replyErr[pid] = 'AI 回话了，但没写成能用的评论（格式跑偏）。点「再试一次」。';
+                return;
+              }
+              clean.forEach(function (r) { post.replies.push(r); });
+              saveState();
+              renderForum();
+              if (_postOpenId === pid) renderPostDetail();
+            }).catch(function (err) {
+              if (!isRetry) return forumReply(pid, true);
+              _replyErr[pid] = '评论没拉回来：' + String((err && err.message) || err || '未知原因').slice(0, 60);
+            }).then(function () {
+              _replyBusy[pid] = false;
+              if (_postOpenId === pid) renderPostDetail();
+            });
+          }
+
+          function fmtMention(text) {
+            return esc(text).replace(/@([\u4e00-\u9fa5A-Za-z0-9_]{1,12})/g, '<span class="st-wh-mention">@$1</span>');
+          }
+
+          function renderAtBar() {
+            const bar = hostDoc.getElementById('st-wh-forum-atbar');
+            if (!bar) return;
+            const names = (Array.isArray(appState.player && appState.player.npcList) ? appState.player.npcList : [])
+              .map(function (x) { return x && x.name; })
+              .filter(function (x) { return x && x !== '无'; })
+              .slice(0, 8);
+            if (!names.length) { bar.innerHTML = '<span style="font-size:10.5px;color:var(--wh-text-sub);">本世界还没有可 @ 的人</span>'; return; }
+            bar.innerHTML = '<span class="st-wh-atlabel">@</span>' + names.map(function (n) {
+              return '<button type="button" class="st-wh-atchip" data-at="' + esc(n) + '">' + esc(n) + '</button>';
+            }).join('');
+            bar.querySelectorAll('[data-at]').forEach(function (b) {
+              b.onclick = function () {
+                const ta = hostDoc.getElementById('st-wh-forum-newbody');
+                if (!ta) return;
+                const name = b.getAttribute('data-at');
+                const token = '@' + name + ' ';
+                if (ta.value.indexOf(token.trim()) < 0) ta.value = (ta.value ? ta.value.replace(/\s*$/, ' ') : '') + token;
+                ta.focus();
+              };
+            });
+          }
+
+          function renderForum() {
+            renderAtBar();
+            const box = hostDoc.getElementById('st-wh-forum-list');
+            if (!box) return;
+            const st = forumState();
+            const buzzEl = hostDoc.getElementById('st-wh-forum-buzz');
+            if (buzzEl) buzzEl.textContent = '热度 ' + forumBuzz();
+            if (!st.posts.length) {
+              box.innerHTML = '<div class="st-wh-empty">版面还是空的。点「刷新版面」拉一批帖子，或者自己发一条。</div>';
+              return;
+            }
+            box.innerHTML = st.posts.map(function (p) {
+              const all = p.replies || [];
+              const peek = all.slice(0, 2).map(function (r) {
+                return '<div class="st-wh-fp-reply"><b>' + esc(r.a) + '</b>：' + fmtMention(r.t) + '</div>';
+              }).join('');
+              const brief = String(p.body || '');
+              const shortBody = brief.length > 54 ? brief.slice(0, 54) + '…' : brief;
+              return '<div class="st-wh-forum-post" data-pid="' + p.id + '">' +
+                '<div class="st-wh-fp-head"><span class="st-wh-fp-tag">' + esc(p.tag) + '</span><span>' + esc(p.author) +
+                '</span>' + (p.mine ? '<span style="color:var(--wh-text);">· 我的帖</span>' : '') +
+                (p.atMe ? '<span class="st-wh-atme-dot">@ 你</span>' : '') + '</div>' +
+                '<div class="st-wh-fp-title">' + fmtMention(p.title) + '</div>' +
+                (shortBody ? '<div class="st-wh-fp-body">' + fmtMention(shortBody) + '</div>' : '') +
+                peek +
+                '<div class="st-wh-fp-foot">' +
+                '<span>♡ ' + (p.likes || 0) + '</span>' +
+                '<span>' + all.length + ' 条评论</span>' +
+                '<button type="button" class="st-wh-mini-btn" data-open="' + p.id + '" style="margin-left:auto;">' +
+                (all.length ? '展开评论区' : '去评论') + ' ›</button>' +
+                '</div>' +
+                '</div>';
+            }).join('');
+            box.querySelectorAll('[data-open]').forEach(function (b) {
+              b.onclick = function (ev) {
+                ev.stopPropagation();
+                openPostDetail(parseInt(b.getAttribute('data-open'), 10));
+              };
+            });
+            // 整张卡也能点进去
+            box.querySelectorAll('.st-wh-forum-post').forEach(function (card) {
+              card.onclick = function () { openPostDetail(parseInt(card.getAttribute('data-pid'), 10)); };
+            });
+          }
+
+          // ---------------- 帖子详情层 ----------------
+          let _postOpenId = null;
+
+          function postLayerNode() {
+            const modal = hostDoc.getElementById('st-wh-modal-wrap');
+            if (!modal) return null;
+            let layer = hostDoc.getElementById('st-wh-post-layer');
+            if (!layer) {
+              layer = hostDoc.createElement('div');
+              layer.id = 'st-wh-post-layer';
+              layer.className = 'st-wh-post-layer';
+              modal.appendChild(layer);
+            }
+            return layer;
+          }
+
+          function closePostDetail() {
+            const had = _postOpenId !== null;
+            _postOpenId = null;
+            const layer = hostDoc.getElementById('st-wh-post-layer');
+            if (layer) layer.classList.remove('open');
+            if (had) { try { renderForum(); } catch (e) {} }
+          }
+
+          function openPostDetail(pid) {
+            _postOpenId = pid;
+            renderPostDetail();
+          }
+
+          function renderPostDetail() {
+            const layer = postLayerNode();
+            if (!layer) return;
+            const post = forumState().posts.filter(function (x) { return x.id === _postOpenId; })[0];
+            if (!post) {
+              _postOpenId = null;
+              layer.classList.remove('open');
+              showToast('这条帖子找不到了，刷一下版面');
+              return;
+            }
+            layer.classList.add('open');
+            const all = post.replies || [];
+            const isBounty = /悬赏/.test(String(post.tag || ''));
+            const cmts = all.length ? all.map(function (r) {
+              return '<div class="st-wh-pd-cmt-row' + (r.a === '我' ? ' mine' : '') + '">' +
+                '<div class="st-wh-pd-cmt-head">' + esc(r.a) + (r.a === '我' ? '（我）' : '') + '</div>' +
+                '<div class="st-wh-pd-cmt-text">' + fmtMention(r.t) + '</div>' +
+                '</div>';
+            }).join('') : '<div class="st-wh-hint" style="padding:6px 0;">还没人说话，你可以先开个头。</div>';
+
+            layer.innerHTML = '<div class="st-wh-pd-head">' +
+              '<button type="button" class="st-wh-back-btn" id="st-wh-pd-back">返回</button>' +
+              '<span class="st-wh-fp-tag">' + esc(post.tag) + '</span>' +
+              '<span class="st-wh-pd-author">' + esc(post.author) + (post.mine ? ' · 我的帖' : '') + '</span>' +
+              '</div>' +
+              '<div class="st-wh-pd-scroll">' +
+              '<div class="st-wh-pd-title">' + fmtMention(post.title) + '</div>' +
+              (post.body ? '<div class="st-wh-pd-text">' + fmtMention(post.body) + '</div>' : '') +
+              '<div class="st-wh-pd-meta">' +
+              '<button type="button" class="st-wh-pd-like" id="st-wh-pd-like">' + (post.likedByMe ? '♥' : '♡') + ' ' + (post.likes || 0) + '</button>' +
+              '<span>' + all.length + ' 条评论</span>' +
+              (isBounty ? '<button type="button" class="st-wh-mini-btn" id="st-wh-pd-take" style="margin-left:auto;">接这个悬赏</button>' : '') +
+              (post.atMe ? '<button type="button" class="st-wh-mini-btn" id="st-wh-pd-answer" style="margin-left:auto;">在主剧情里回应</button>' : '') +
+              '</div>' +
+              '<div class="st-wh-pd-sec">评论区</div>' +
+              '<div class="st-wh-pd-cmts">' + cmts +
+              (_replyBusy[post.id] ? '<div class="st-wh-pd-loading"><i></i><i></i><i></i> 有人正在敲键盘…</div>' : '') +
+              (_replyErr[post.id] ? '<div style="margin:10px 0 0;padding:8px 10px;border:1px dashed var(--wh-brown-mid);border-radius:6px;font-size:11.5px;line-height:1.55;color:var(--wh-text2);background:var(--wh-surface);">' + esc(_replyErr[post.id]) + '<button type="button" id="st-wh-pd-retry" style="margin-left:8px;padding:3px 9px;border:1px solid var(--wh-text-sub);border-radius:4px;background:var(--wh-fill);color:var(--wh-text);font-size:11px;">再试一次</button></div>' : '') +
+              '</div>' +
+              '</div>' +
+              '<div class="st-wh-pd-foot">' +
+              '<input type="text" id="st-wh-pd-input" placeholder="说点什么…" maxlength="120">' +
+              '<button type="button" class="st-wh-submit-btn" id="st-wh-pd-send" style="flex:0 0 auto;padding:8px 14px;">发送</button>' +
+              '</div>';
+
+            const back = hostDoc.getElementById('st-wh-pd-back');
+            if (back) back.onclick = closePostDetail;
+
+            const like = hostDoc.getElementById('st-wh-pd-like');
+            if (like) like.onclick = function () {
+              if (post.likedByMe) { post.likedByMe = false; post.likes = Math.max(0, (post.likes || 0) - 1); }
+              else { post.likedByMe = true; post.likes = (post.likes || 0) + 1; }
+              saveState();
+              renderPostDetail();
+              renderForum();
+            };
+
+            const send = hostDoc.getElementById('st-wh-pd-send');
+            const inp = hostDoc.getElementById('st-wh-pd-input');
+            const doSend = function () {
+              const txt = inp ? String(inp.value || '').trim() : '';
+              if (!txt) return;
+              if (!Array.isArray(post.replies)) post.replies = [];
+              post.replies.push({ a: '我', t: txt.slice(0, 160) });
+              if (inp) inp.value = '';
+              saveState();
+              renderPostDetail();
+              renderForum();
+              forumReply(post.id);
+            };
+            if (send) send.onclick = doSend;
+            if (inp) inp.onkeydown = function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); doSend(); } };
+
+            const take = hostDoc.getElementById('st-wh-pd-take');
+            if (take) take.onclick = function () {
+              fillChatInput('[接取悬赏] ' + post.title + '\n[详情]: ' + String(post.body || '').slice(0, 120) + '\n[要演]: 这是别的世界发来的情报悬赏，我要用自己的路子去打听、交换或找人脉，不是在本世界跑腿。先把它落成一条 SUB 支线。', false);
+              closePostDetail();
+              showToast('已经填进输入框，改完直接发');
+            };
+
+            const retryBtn = hostDoc.getElementById('st-wh-pd-retry');
+            if (retryBtn) retryBtn.onclick = function () { _replyErr[post.id] = ''; forumReply(post.id); };
+
+            const ans = hostDoc.getElementById('st-wh-pd-answer');
+            if (ans) ans.onclick = function () {
+              fillChatInput('[论坛回应]\n[帖子]：' + post.title + '\n[原话]：' + String(post.body || '').slice(0, 80) + '\n[我要回]：', false);
+              closePostDetail();
+              showToast('已经填进输入框，改完直接发');
+            };
+          }
+
+            // ============================================================
+          // v0.3.0 正文下方选项条（模型同轮吐 CHOICE 行）
+          // ============================================================
+          // v0.5.0：选项由副 API 抽出来存在 appState.choices 里，正文里不再有 CHOICE 行。
+          // 抽失败时保留上一批，不闪空，也不影响你继续点。
+          function parseChoices() {
+            const src = Array.isArray(appState.choices) ? appState.choices : [];
+            return src.filter(function (x) { return x && x.act; }).slice(0, 3).map(function (x) {
+              return { act: String(x.act).trim(), dir: String(x.dir || '').trim() };
+            });
+          }
+
+          let _choiceOpen = false;
+          function renderChoicePane() {
+            try { injectStyles(); } catch (e) {}
+            const strip = hostDoc.getElementById('st-wh-choice-strip');
+            const box = hostDoc.getElementById('st-wh-choice-list');
+            if (!strip || !box) return;
+            const setC = function (id, v) { const el = hostDoc.getElementById(id); if (el) el.textContent = v; };
+            const list = parseChoices();
+
+            if (!list.length) {
+              strip.className = 'st-wh-mainline-strip st-wh-choice-strip empty';
+              setC('st-wh-choice-icon', '🎯');
+              setC('st-wh-choice-title', '此刻可做');
+              setC('st-wh-choice-desc', '等系统 001 记下这一步');
+              setC('st-wh-choice-go', '—');
+              strip.onclick = null;
+              box.style.display = 'none';
+              box.innerHTML = '';
+              _choiceOpen = false;
+              return;
+            }
+
+            const sig = list.map(function (x) { return x.act + '|' + x.dir; }).join('||');
+            const changed = sig !== strip.getAttribute('data-sig');
+            strip.setAttribute('data-sig', sig);
+            setC('st-wh-choice-icon', '🎯');
+            setC('st-wh-choice-title', '此刻可做 · ' + list.length + ' 个方向');
+            setC('st-wh-choice-desc', list[0].act + (list[0].dir ? ' · ' + list[0].dir : ''));
+            setC('st-wh-choice-go', _choiceOpen ? '▴' : '▾');
+            strip.className = 'st-wh-mainline-strip st-wh-choice-strip' + (_choiceOpen ? ' open' : '');
+
+            if (changed) {
+              box.innerHTML = list.map(function (x, i) {
+                return '<button type="button" class="st-wh-choice-btn" data-ci="' + i + '">' +
+                  '<span class="ca">' + (i + 1) + '.</span>' +
+                  '<span><span class="cd">' + esc(x.act) + '</span>' +
+                  (x.dir ? '　' + esc(x.dir) : '') + '</span></button>';
+              }).join('');
+              box.querySelectorAll('[data-ci]').forEach(function (b) {
+                b.onclick = function () {
+                  const cc = list[parseInt(b.getAttribute('data-ci'), 10)];
+                  if (!cc) return;
+                  _choiceOpen = false;
+                  sendAndTriggerAI(cc.act + (cc.dir ? '（' + cc.dir + '）' : ''), true);
+                };
+              });
+            }
+            box.style.display = _choiceOpen ? 'flex' : 'none';
+            strip.onclick = function (e) {
+              if (e) e.stopPropagation();
+              _choiceOpen = !_choiceOpen;
+              box.style.display = _choiceOpen ? 'flex' : 'none';
+              strip.classList.toggle('open', _choiceOpen);
+              setC('st-wh-choice-go', _choiceOpen ? '▴' : '▾');
+            };
+          }
+
+          if (!window.__stWhChoiceTimer) {
+            window.__stWhChoiceTimer = setInterval(function () {
+              try { renderChoicePane(); } catch (e) {}
+            }, 4000);
+          }
+
+          function renderApiList() {
+            const box = hostDoc.getElementById('st-wh-api-list');
+            if (!box) return;
+            const cfg = appState.api;
+            if (!cfg.configs.length) {
+              box.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">还没有配置副 API。面板数据全靠副 API 读取正文抽取——不填这一栏，面板就不会自己更新（星币、道具这些本地操作不受影响）。</div>';
+              return;
+            }
+            box.innerHTML = cfg.configs.map(function (c) {
+              const active = c.id === (cfg.activeId || cfg.configs[0].id);
+              return '<div class="st-wh-api-item ' + (active ? 'active' : '') + '">' +
+                '<div><strong>' + esc(c.name || '未命名') + '</strong>' + (active ? ' <span class="st-wh-badge">使用中</span>' : '') +
+                '<div class="st-wh-hint">' + esc(c.model || '未填模型') + ' · ' + esc(normalizeBase(c.base)) + '</div></div>' +
+                '<div style="display:flex;gap:6px;">' +
+                '<button type="button" class="st-wh-mini-btn gray" data-use="' + c.id + '">使用</button>' +
+                '<button type="button" class="st-wh-mini-btn gray" data-edit="' + c.id + '">编辑</button>' +
+                '<button type="button" class="st-wh-mini-btn red" data-del="' + c.id + '">删除</button>' +
+                '</div></div>';
+            }).join('');
+            box.querySelectorAll('[data-use]').forEach(function (b) {
+              b.onclick = function () {
+                appState.api.activeId = b.getAttribute('data-use');
+                saveState();
+                renderApiList();
+                showToast('已切换副 API');
+              };
+            });
+            box.querySelectorAll('[data-edit]').forEach(function (b) {
+              b.onclick = function () {
+                const id = b.getAttribute('data-edit');
+                const c = appState.api.configs.find(function (x) { return x.id === id; });
+                if (!c) return;
+                editingApiId = id;
+                const map = { 'st-wh-api-name': c.name, 'st-wh-api-base': c.base, 'st-wh-api-key': c.key, 'st-wh-api-model': c.model, 'st-wh-api-temp': c.temp };
+                Object.keys(map).forEach(function (k) {
+                  const el = hostDoc.getElementById(k);
+                  if (el) el.value = map[k] === undefined ? '' : map[k];
+                });
+                const title = hostDoc.getElementById('st-wh-api-form-title');
+                if (title) title.textContent = '✏️ 编辑配置：' + (c.name || '未命名');
+                const fold = hostDoc.getElementById('st-wh-api-form-fold');
+                if (fold) fold.open = true;
+                const tip = hostDoc.getElementById('st-wh-api-form-tip');
+                if (tip) tip.textContent = '展开中';
+              };
+            });
+            box.querySelectorAll('[data-del]').forEach(function (b) {
+              b.onclick = function () {
+                const id = b.getAttribute('data-del');
+                appState.api.configs = appState.api.configs.filter(function (x) { return x.id !== id; });
+                if (appState.api.activeId === id) appState.api.activeId = appState.api.configs[0] ? appState.api.configs[0].id : '';
+                if (editingApiId === id) editingApiId = '';
+                saveState();
+                renderApiList();
+                showToast('已删除配置');
+              };
+            });
+          }
+
+          // ============================================================
+          // 10. 事件绑定
+          // ============================================================
+          function switchTab(tabName) {
+            try { closePostDetail(); } catch (e) {}
+            const modal = hostDoc.getElementById('st-wh-modal-wrap');
+            if (!modal) return;
+            modal.querySelectorAll('.st-wh-pane').forEach(function (pane) {
+              pane.classList.toggle('active', pane.id === 'st-wh-pane-' + tabName);
+            });
+            modal.querySelectorAll('.st-wh-navcell').forEach(function (cell) {
+              cell.classList.toggle('on', cell.getAttribute('data-nav') === tabName);
+            });
+            closeNavGrid();
+            if (tabName === 'forum') renderForum();
+          }
+
+          function closeNavGrid() {
+            const g = hostDoc.getElementById('st-wh-nav-grid');
+            const m = hostDoc.getElementById('st-wh-nav-mask');
+            if (g) g.classList.remove('open');
+            if (m) m.classList.remove('open');
+          }
+
+          function toggleNavGrid() {
+            const g = hostDoc.getElementById('st-wh-nav-grid');
+            if (!g) return;
+            const willOpen = !g.classList.contains('open');
+            if (willOpen) buildNavGrid();
+            g.classList.toggle('open', willOpen);
+            const m = hostDoc.getElementById('st-wh-nav-mask');
+            if (m) m.classList.toggle('open', willOpen);
+          }
+
+          const NAV_ITEMS = [
+            ['home', '◆', '玩家首页'], ['compass', '◈', '时空罗盘'], ['quest', '▤', '委托公告'],
+            ['forum', '✦', '局内论坛'], ['shop', '▣', '皮埃尔商城'], ['bag', '▢', '冒险者行囊'],
+            ['npc', '◉', '人脉雷达'], ['system', '⚙', '系统001'], ['settings', '◌', '设置']
+          ];
+
+          function buildNavGrid() {
+            const g = hostDoc.getElementById('st-wh-nav-grid');
+            if (!g) return;
+            const cur = hostDoc.querySelector('.st-wh-pane.active');
+            const curId = cur ? String(cur.id).replace('st-wh-pane-', '') : 'home';
+            g.innerHTML = NAV_ITEMS.map(function (it) {
+              return '<button type="button" class="st-wh-navcell' + (it[0] === curId ? ' on' : '') +
+                '" data-nav="' + it[0] + '"><span class="ci">' + it[1] + '</span>' + it[2] + '</button>';
+            }).join('');
+            g.querySelectorAll('[data-nav]').forEach(function (b) {
+              b.onclick = function () { switchTab(b.getAttribute('data-nav')); };
+            });
+          }
+
+          function bindModalEvents(modal) {
+            modal.querySelector('#st-wh-btn-close').onclick = closeModal;
+
+            const navBtn = modal.querySelector('#st-wh-btn-nav');
+            if (navBtn) navBtn.onclick = function (e) { e.stopPropagation(); toggleNavGrid(); };
+            if (!appState.ui.navSeen) {
+              appState.ui.navSeen = true;
+              saveState();
+              setTimeout(function () { try { toggleNavGrid(); } catch (e) {} }, 260);
+            }
+            const navMask = modal.querySelector('#st-wh-nav-mask');
+            if (navMask) navMask.onclick = closeNavGrid;
+            buildNavGrid();
+
+            // 用事件委托兜底：万一按钮节点被重建、直接 onclick 掉了，点下去照样生效
+            modal.addEventListener('click', function (ev) {
+              const el = (ev.target && ev.target.closest) ? ev.target.closest('#st-wh-forum-refresh') : null;
+              if (!el) return;
+              ev.preventDefault();
+              forumRefresh(true);
+            }, true);
+            const fr = modal.querySelector('#st-wh-forum-refresh');
+            if (fr && !fr.onclick) fr.onclick = function () { forumRefresh(true); };
+            const fn = modal.querySelector('#st-wh-forum-new');
+            if (fn) fn.onclick = function () {
+              const box = hostDoc.getElementById('st-wh-forum-newbox');
+              if (box) box.style.display = box.style.display === 'none' ? 'block' : 'none';
+            };
+            const fc = modal.querySelector('#st-wh-forum-cancel');
+            if (fc) fc.onclick = function () {
+              const box = hostDoc.getElementById('st-wh-forum-newbox');
+              if (box) box.style.display = 'none';
+            };
+            const fs = modal.querySelector('#st-wh-forum-send');
+            if (fs) fs.onclick = forumSubmit;
+
+            modal.querySelectorAll('[data-goto]').forEach(function (el) {
+              el.onclick = function () { switchTab(el.getAttribute('data-goto')); };
+            });
+
+            // 顶部全局刷新
+            modal.querySelector('#st-wh-btn-global-refresh').onclick = function () {
+              if (appState._busy) return;
+              refreshAllByAPI();
+            };
+
+            // 同步失败条：点一下立即重试
+            const syncWarn = modal.querySelector('#st-wh-sync-warn');
+            if (syncWarn) {
+              syncWarn.onclick = function () {
+                const s = (typeof ensureSyncState === 'function') ? ensureSyncState() : null;
+                if (s && s.busy) { showToast('正在同步，等它一下'); return; }
+                refreshAllByAPI();
+              };
+            }
+
+            // 通关纪念册展开/收起
+            const albumToggle = modal.querySelector('#st-wh-btn-album-toggle');
+            if (albumToggle) {
+              albumToggle.onclick = function () {
+                appState.ui.albumOpen = !appState.ui.albumOpen;
+                saveState();
+                renderClearedAlbum();
+              };
+            }
+
+            // 快穿局排名展开/收起
+            const rankToggle = modal.querySelector('#st-wh-btn-rank-toggle');
+            if (rankToggle) {
+              rankToggle.onclick = function () {
+                appState.ui.rankOpen = !appState.ui.rankOpen;
+                saveState();
+                renderRankBox();
+              };
+            }
+
+            // 头像
+            const avatarBox = modal.querySelector('#st-wh-home-avatar');
+            const picker = modal.querySelector('#st-wh-avatar-picker');
+            const EMOJIS = ['🧭', '🌾', '👑', '🦊', '🐱', '🐈‍⬛', '🦋', '🌹', '🗡️', '🔮', '⚗️', '🕯️', '🎭', '🏮', '🌙', '❄️'];
+
+            function renderAvatarPicker() {
+              picker.innerHTML = EMOJIS.map(function (e) {
+                return '<button type="button" class="emoji-btn" data-emoji="' + e + '">' + e + '</button>';
+              }).join('') +
+                '<input type="text" class="st-wh-input" id="st-wh-avatar-url" style="flex:1;min-width:140px;" placeholder="图片链接 https://…" />' +
+                '<button type="button" class="st-wh-mini-btn" id="st-wh-avatar-apply" style="background:var(--wh-brown-mid);border-color:var(--wh-ink);">应用链接</button>' +
+                '<label class="st-wh-mini-btn" style="background:var(--wh-text);border-color:var(--wh-ink);display:inline-flex;align-items:center;">上传图片<input type="file" id="st-wh-avatar-file" accept="image/*" style="display:none;" /></label>';
+
+              picker.querySelectorAll('[data-emoji]').forEach(function (b) {
+                b.onclick = function () {
+                  appState.player.avatar = b.getAttribute('data-emoji');
+                  saveState();
+                  renderAllViews();
+                  picker.style.display = 'none';
+                };
+              });
+              picker.querySelector('#st-wh-avatar-apply').onclick = function () {
+                const url = picker.querySelector('#st-wh-avatar-url').value.trim();
+                if (!/^https?:\/\//i.test(url)) { showToast('⚠️ 请填 http(s) 开头的图片链接'); return; }
+                appState.player.avatar = url;
+                saveState();
+                renderAllViews();
+                showToast('✅ 头像已更换');
+              };
+              picker.querySelector('#st-wh-avatar-file').onchange = function (e) {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = function () {
+                  const img = new Image();
+                  img.onload = function () {
+                    const size = 96;
+                    const canvas = hostDoc.createElement('canvas');
+                    canvas.width = size; canvas.height = size;
+                    const ctx = canvas.getContext('2d');
+                    const s = Math.min(img.width, img.height);
+                    ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+                    appState.player.avatar = canvas.toDataURL('image/jpeg', 0.85);
+                    saveState();
+                    renderAllViews();
+                    picker.style.display = 'none';
+                    showToast('✅ 头像已上传');
+                  };
+                  img.onerror = function () { showToast('⚠️ 图片读取失败'); };
+                  img.src = reader.result;
+                };
+                reader.readAsDataURL(file);
+              };
+            }
+
+            if (avatarBox) {
+              const av = appState.player.avatar || '';
+              if (av && /^https?:|^data:/.test(av)) avatarBox.innerHTML = '<img src="' + esc(av) + '" alt="" />';
+              else avatarBox.textContent = av || '🧭';
+              avatarBox.onclick = function () {
+                openAvatarPicker('__me__', function (v) {
+                  appState.player.avatar = v || '🧭';
+                  saveState();
+                  renderAllViews();
+                });
+              };
+            }
+            if (picker) picker.style.display = 'none';
+
+            // 世界概述：编辑并锁定
+            (function () {
+              const editBtn = modal.querySelector('#st-wh-lore-edit');
+              const box = modal.querySelector('#st-wh-lore-editbox');
+              const saveBtn = modal.querySelector('#st-wh-lore-save');
+              const unlockBtn = modal.querySelector('#st-wh-lore-unlock');
+              if (!editBtn || !box) return;
+              const fill = function () {
+                const lo = appState.player.lore || {};
+                box.querySelector('#st-wh-lore-e-world').value = lo.world || '';
+                box.querySelector('#st-wh-lore-e-fault').value = lo.fault || '';
+                box.querySelector('#st-wh-lore-e-end').value = lo.end || '';
+              };
+              editBtn.onclick = function () {
+                if (box.style.display === 'none') { fill(); box.style.display = 'block'; }
+                else box.style.display = 'none';
+              };
+              if (saveBtn) saveBtn.onclick = function () {
+                appState.player.lore = {
+                  world: box.querySelector('#st-wh-lore-e-world').value.trim(),
+                  fault: box.querySelector('#st-wh-lore-e-fault').value.trim(),
+                  end: box.querySelector('#st-wh-lore-e-end').value.trim()
+                };
+                if (!appState.flags) appState.flags = {};
+                appState.flags.loreLocked = true;
+                saveState();
+                injectLore();
+                box.style.display = 'none';
+                renderAllViews();
+                showToast('🔒 世界档案已锁定，模型再给也不会覆盖');
+              };
+              if (unlockBtn) unlockBtn.onclick = function () {
+                if (appState.flags) appState.flags.loreLocked = false;
+                saveState();
+                box.style.display = 'none';
+                renderAllViews();
+                showToast('↩ 已恢复跟随模型');
+              };
+            })();
+
+            // 首页快捷：一键直发，无需碰输入框
+            modal.querySelector('#st-wh-quick-random').onclick = function () {
+              const rw = WORLDS_LIST[Math.floor(Math.random() * WORLDS_LIST.length)];
+              const rr = RELATIONS_LIST[Math.floor(Math.random() * RELATIONS_LIST.length)];
+              const pp = PLACEMENTS_LIST[Math.floor(Math.random() * PLACEMENTS_LIST.length)];
+              // 「自定义」要靠玩家自己写设定，随机会抽出个空指令，排除掉
+              const gg = GENRES_LIST[Math.floor(Math.random() * (GENRES_LIST.length - 1))];
+              sendAndTriggerAI('[进入新副本]\n[世界]: ' + rw.name + '\n[记忆模式]: ' + appState.player.mode + '\n[宿命关系]: ' + rr.name + '\n[落点]: ' + pp.name + '\n[原作类型]: ' + gg.name, true, { onSent: markBound });
+            };
+
+            const quickExitBtn = modal.querySelector('#st-wh-quick-exit');
+            if (quickExitBtn) quickExitBtn.onclick = function () {
+              armSettle(this, function () {
+                sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价（S/A/B/C）\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 无缝返回原角色卡主世界进入副本前的那一秒', true);
+              });
+            };
+
+            // 入口开关
+            const chkNative = modal.querySelector('#st-wh-chk-native');
+            const chkBall = modal.querySelector('#st-wh-chk-ball');
+            chkNative.onchange = function () {
+              appState.ui.showNativeBtn = chkNative.checked;
+              saveState();
+              applyEntryVisibility();
+              syncNativeEntry(true);
+              showToast(chkNative.checked ? '✅ 已显示底部按钮' : '🙈 已隐藏底部按钮');
+            };
+            chkBall.onchange = function () {
+              appState.ui.showFloatBall = chkBall.checked;
+              saveState();
+              applyEntryVisibility();
+              showToast(chkBall.checked ? '✅ 已显示悬浮球' : '🙈 已隐藏悬浮球');
+            };
+            const chkChatOnly = modal.querySelector('#st-wh-chk-chatonly');
+            if (chkChatOnly) {
+              chkChatOnly.onchange = function () {
+                appState.ui.chatOnly = chkChatOnly.checked;
+                saveState();
+                applyEntryVisibility();
+                showToast(chkChatOnly.checked ? '📌 悬浮球只在聊天界面显示' : '📌 悬浮球在所有界面显示');
+              };
+            }
+
+            // 罗盘：一键直发开启新世界
+            const cWorld = modal.querySelector('#st-wh-custom-world-input');
+            if (cWorld) cWorld.oninput = updateCompassPreview;
+            const cRel = modal.querySelector('#st-wh-custom-relation');
+            if (cRel) cRel.oninput = updateCompassPreview;
+            const cPlace = modal.querySelector('#st-wh-custom-placement');
+            if (cPlace) cPlace.oninput = updateCompassPreview;
+            const cGenre = modal.querySelector('#st-wh-custom-genre');
+            if (cGenre) cGenre.oninput = function () {
+              selectedCompass.customGenre = cGenre.value.trim();
+              updateCompassPreview();
+            };
+            modal.querySelector('#st-wh-compass-send').onclick = function () {
+              const cmd = modal.querySelector('#st-wh-compass-preview').value.trim();
+              sendAndTriggerAI(cmd, true, { onSent: markBound });
+            };
+
+            // 委托与静默同步条
+            modal.querySelector('#st-wh-refresh-commission').onclick = function () {
+              if (appState._busy) return;
+              refreshCommissions();
+            };
+            modal.querySelector('#st-wh-pending-send-now').onclick = function () {
+              syncPending(true);
+            };
+            modal.querySelector('#st-wh-pending-clear').onclick = function () {
+              appState.pending = [];
+              saveState();
+              renderAllViews();
+              showToast('已清空待同步记录');
+            };
+
+            const questSettleBtn = modal.querySelector('#st-wh-quest-settle');
+            if (questSettleBtn) questSettleBtn.onclick = function () {
+              armSettle(this, function () {
+                sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 返回主世界进入副本前的那一秒', true);
+              });
+            };
+
+            // 行囊：支持静默保存、静默使用、立即触发AI当场演绎
+            modal.querySelector('#st-wh-bag-save-slot').onclick = function () {
+              const val = modal.querySelector('#st-wh-bag-edit-input').value.trim() || '空置格';
+              appState.player.bag[selectedBagIndex] = val;
+              addPending('[整理行囊]\n[格位]: 第 ' + (selectedBagIndex + 1) + ' 格\n[内容]: ' + val);
+              saveState();
+              renderAllViews();
+              showToast('🎒 第' + (selectedBagIndex + 1) + '格已静默更新为：' + val);
+            };
+            modal.querySelector('#st-wh-bag-send').onclick = function () {
+              useBagItem(selectedBagIndex, false);
+            };
+            modal.querySelector('#st-wh-bag-trigger-now').onclick = function () {
+              const curItem = appState.player.bag[selectedBagIndex];
+              if (!curItem || curItem === '空置格') {
+                const customCmd = modal.querySelector('#st-wh-bag-preview').value.trim();
+                if (customCmd) sendAndTriggerAI(customCmd, true);
+                return;
+              }
+              useBagItem(selectedBagIndex, true);
+            };
+
+            // 系统 001 脑内呼机直发互动
+            modal.querySelectorAll('[data-sys-quick]').forEach(function (btn) {
+              btn.onclick = function () {
+                const txt = btn.getAttribute('data-sys-quick');
+                if (txt) {
+                  const parts = String(txt).split('|');
+                  const cmd = parts.length > 1 ? ('[呼机001]\n[内容]: ' + parts.slice(1).join('|')) : txt;
+                  sendAndTriggerAI(cmd, true);
+                }
+              };
+            });
+            const sysSendBtn = modal.querySelector('#st-wh-sys-chat-send');
+            const sysInput = modal.querySelector('#st-wh-sys-chat-input');
+            if (sysSendBtn && sysInput) {
+              sysSendBtn.onclick = function () {
+                const val = sysInput.value.trim();
+                if (!val) { showToast('先输入你想对 001 说的话'); return; }
+                sysInput.value = '';
+                sendAndTriggerAI('[呼机001]\n[内容]: ' + val, true);
+              };
+            }
+
+            // API 设置
+            modal.querySelector('#st-wh-api-eye').onclick = function () {
+              const el = modal.querySelector('#st-wh-api-key');
+              el.type = el.type === 'password' ? 'text' : 'password';
+            };
+
+            modal.querySelector('#st-wh-api-models').onclick = function () {
+              const base = modal.querySelector('#st-wh-api-base').value.trim();
+              const key = modal.querySelector('#st-wh-api-key').value.trim();
+              if (!base || !key) { showToast('⚠️ 先填地址和密钥'); return; }
+              const box = modal.querySelector('#st-wh-api-model-list');
+              box.innerHTML = '<div class="st-wh-hint">正在拉取模型…</div>';
+              fetch(normalizeBase(base) + '/models', { headers: { 'Authorization': 'Bearer ' + key } })
+                .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .then(function (json) {
+                  const list = (json && json.data) || [];
+                  if (!list.length) throw new Error('没有返回模型');
+                  box.innerHTML = list.slice(0, 60).map(function (m) {
+                    return '<button type="button" class="st-wh-mini-btn gray" data-model="' + esc(m.id) + '" style="margin:3px 3px 0 0;">' + esc(m.id) + '</button>';
+                  }).join('');
+                  box.querySelectorAll('[data-model]').forEach(function (b) {
+                    b.onclick = function () {
+                      modal.querySelector('#st-wh-api-model').value = b.getAttribute('data-model');
+                    };
+                  });
+                })
+                .catch(function (err) {
+                  box.innerHTML = '<div class="st-wh-hint" style="color:var(--wh-red-deep);">拉取失败：' + esc(err.message) + '（可直接手填模型名）</div>';
+                });
+            };
+
+            const checkBtn = modal.querySelector('#st-wh-check-run');
+            if (checkBtn) checkBtn.onclick = function () { runDiagnostics(); };
+
+            modal.querySelector('#st-wh-api-test').onclick = function () {
+              const base = modal.querySelector('#st-wh-api-base').value.trim();
+              const key = modal.querySelector('#st-wh-api-key').value.trim();
+              const model = modal.querySelector('#st-wh-api-model').value.trim();
+              if (!base || !key || !model) { showToast('⚠️ 地址、密钥、模型都要填'); return; }
+              showToast('🔍 正在测试…');
+              const t0 = Date.now();
+              fetch(normalizeBase(base) + '/chat/completions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
+                body: JSON.stringify({ model: model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8 })
+              }).then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+              }).then(function () {
+                showToast('✅ 连接正常（' + (Date.now() - t0) + 'ms）');
+              }).catch(function (err) {
+                showToast('❌ 连接失败：' + err.message);
+              });
+            };
+
+            modal.querySelector('#st-wh-api-save').onclick = function () {
+              const name = modal.querySelector('#st-wh-api-name').value.trim() || '未命名配置';
+              const base = modal.querySelector('#st-wh-api-base').value.trim();
+              const key = modal.querySelector('#st-wh-api-key').value.trim();
+              const model = modal.querySelector('#st-wh-api-model').value.trim();
+              const temp = modal.querySelector('#st-wh-api-temp').value.trim() || '0.3';
+              if (!base || !key || !model) { showToast('⚠️ 地址、密钥、模型都不能空'); return; }
+              if (editingApiId) {
+                const c = appState.api.configs.find(function (x) { return x.id === editingApiId; });
+                if (c) { c.name = name; c.base = base; c.key = key; c.model = model; c.temp = temp; }
+              } else {
+                const id = 'api_' + Date.now();
+                appState.api.configs.push({ id: id, name: name, base: base, key: key, model: model, temp: temp });
+                if (!appState.api.activeId) appState.api.activeId = id;
+              }
+              saveState();
+              editingApiId = '';
+              const title = modal.querySelector('#st-wh-api-form-title');
+              if (title) title.textContent = '➕ 新增配置';
+              ['st-wh-api-name', 'st-wh-api-base', 'st-wh-api-key', 'st-wh-api-model'].forEach(function (id) {
+                const el = modal.querySelector('#' + id); if (el) el.value = '';
+              });
+              modal.querySelector('#st-wh-api-model-list').innerHTML = '';
+              renderApiList();
+              showToast('💾 配置已保存');
+            };
+
+            // 作者模式（隐藏）：连点版本号 5 下
+            function syncDevBox() {
+              if (!appState.flags) appState.flags = { bound: false };
+              const on = !!appState.flags.dev;
+              const sec = modal.querySelector('#st-wh-dev-sec');
+              const box = modal.querySelector('#st-wh-dev-box');
+              if (sec) sec.style.display = on ? '' : 'none';
+              if (box) box.style.display = on ? '' : 'none';
+            }
+            let devTap = 0, devTapTimer = null;
+            const devTrigger = modal.querySelector('#st-wh-dev-trigger');
+            if (devTrigger) {
+              devTrigger.onclick = function () {
+                devTap++;
+                clearTimeout(devTapTimer);
+                devTapTimer = setTimeout(function () { devTap = 0; }, 1200);
+                if (devTap >= 5) {
+                  devTap = 0;
+                  if (!appState.flags) appState.flags = { bound: false };
+                  appState.flags.dev = !appState.flags.dev;
+                  saveState();
+                  syncDevBox();
+                  showToast(appState.flags.dev ? '🔧 作者模式已解锁' : '🔒 作者模式已关闭');
+                }
+              };
+            }
+            const devCoins = modal.querySelector('#st-wh-dev-coins');
+            if (devCoins) devCoins.onclick = function () {
+              appState.player.coins = String(coinsNum(appState.player.coins) + 10000);
+              saveState(); renderAllViews(); showToast('💰 星币 +10000');
+            };
+            const devHeal = modal.querySelector('#st-wh-dev-heal');
+            if (devHeal) devHeal.onclick = function () {
+              appState.player.hp = 100; appState.player.sp = 100; appState.player.cond = '正常';
+              saveState(); renderAllViews(); showToast('❤️ 生命与体力已回满');
+            };
+            const devOff = modal.querySelector('#st-wh-dev-off');
+            if (devOff) devOff.onclick = function () {
+              appState.flags.dev = false; saveState(); syncDevBox(); showToast('🔒 作者模式已关闭');
+            };
+            syncDevBox();
+
+            // 数据
+            modal.querySelector('#st-wh-data-export').onclick = function () {
+              try {
+                const snapshot = JSON.parse(JSON.stringify(appState));
+                if (snapshot.api && Array.isArray(snapshot.api.configs)) {
+                  snapshot.api.configs.forEach(function (cfig) {
+                    if (cfig) { cfig.key = ''; cfig.keyRedacted = true; }
+                  });
+                }
+                if (snapshot.player) snapshot.player.avatar = '';
+                delete snapshot._scope;
+                const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+                const a = hostDoc.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = '快穿面板存档_' + new Date().toISOString().slice(0, 10) + '.json';
+                hostDoc.body.appendChild(a);
+                a.click();
+                hostDoc.body.removeChild(a);
+                showToast('⬇ 已导出（不含 API 密钥与头像图片）');
+              } catch (e) { showToast('导出失败'); }
+            };
+
+            modal.querySelector('#st-wh-data-import-btn').onclick = function () {
+              modal.querySelector('#st-wh-data-import').click();
+            };
+
+            modal.querySelector('#st-wh-data-import').onchange = function (e) {
+              const file = e.target.files && e.target.files[0];
+              // 选完立刻清 value，否则同一个文件第二次选不会触发 change
+              try { e.target.value = ''; } catch (e2) {}
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = function () {
+                try {
+                  const obj = JSON.parse(reader.result);
+                  if (obj.player && typeof obj.player === 'object') {
+                    const pl = JSON.parse(JSON.stringify(obj.player));
+                    // 脏数据会让 renderAllViews 直接白屏，先把类型不对劲的字段剔掉
+                    ['subs', 'pool', 'sale', 'bag', 'cleared', 'npcList', 'limitedItems'].forEach(function (k) {
+                      if (pl[k] !== undefined && !Array.isArray(pl[k])) delete pl[k];
+                    });
+                    if (pl.lore !== undefined && pl.lore !== null && typeof pl.lore !== 'object') delete pl.lore;
+                    if (pl.sys !== undefined && pl.sys !== null && typeof pl.sys !== 'object') delete pl.sys;
+                    Object.assign(appState.player, pl);
+                  }
+                  if (obj.ui && typeof obj.ui === 'object') Object.assign(appState.ui, obj.ui);
+                  // 导出带了什么，导入就接什么：绑定标记、雷达解锁、待同步、论坛、名册、选项都不能丢
+                  if (obj.flags && typeof obj.flags === 'object') appState.flags = Object.assign({}, appState.flags, obj.flags);
+                  if (Array.isArray(obj.pending)) appState.pending = obj.pending;
+                  if (Array.isArray(obj.choices)) appState.choices = obj.choices;
+                  if (obj.forum && typeof obj.forum === 'object') appState.forum = obj.forum;
+                  if (Array.isArray(obj.roster)) appState.roster = obj.roster;
+                  if (obj.special && typeof obj.special === 'object') appState.special = obj.special;
+                  if (obj.sync && typeof obj.sync === 'object') {
+                    appState.sync = Object.assign({ lastIdx: -1, fails: 0, failFrom: -1, lastOkAt: 0 }, obj.sync, { busy: false });
+                  } else {
+                    try { initSyncCursor(); } catch (e) {}
+                  }
+                  if (obj.api && Array.isArray(obj.api.configs)) {
+                    obj.api.configs.forEach(function (cfig) {
+                      if (!cfig || !cfig.keyRedacted) return;
+                      const old = (appState.api.configs || []).filter(function (x) { return x.id === cfig.id; })[0];
+                      if (old && old.key) cfig.key = old.key;
+                      delete cfig.keyRedacted;
+                    });
+                    appState.api = obj.api;
+                  }
+                  saveState();
+                  try { renderAllViews(); } catch (e) { console.warn('[万界快穿面板] 导入后渲染出错', e); }
+                  showToast('⬆ 导入成功');
+                } catch (err) {
+                  showToast('⚠️ 文件格式不对');
+                }
+              };
+              reader.readAsText(file);
+            };
+
+            modal.querySelector('#st-wh-data-reset').onclick = function () {
+              const ok = hostWin.confirm ? hostWin.confirm('确定清空面板数据？星币、任务、行囊、已通关档案都会重置（API 配置与头像保留）。') : true;
+              if (!ok) return;
+              const api = appState.api;
+              const ui = appState.ui;
+              const avatar = appState.player && appState.player.avatar;
+              const scope = appState._scope;
+              (Array.isArray(appState.player && appState.player.subs) ? appState.player.subs : []).forEach(function (s) {
+                if (s && s.tag) uninjectQuestRisk(s.tag);
+              });
+              uninjectLore();
+              Object.assign(appState, JSON.parse(JSON.stringify(DEFAULT_STATE)));
+              delete appState.roster;
+              delete appState.special;
+              appState.api = api;
+              appState._scope = scope;
+              if (avatar) appState.player.avatar = avatar;
+              appState.ui.theme = ui.theme || 'purple';
+              appState.ui.showNativeBtn = ui.showNativeBtn;
+              appState.ui.showFloatBall = ui.showFloatBall;
+              appState.ui.chatOnly = ui.chatOnly !== false;
+              appState.ui.ballPos = ui.ballPos;
+              // 重置是重置，不是回放：同步点推到当前最后一楼，别再从头抽一遍
+              try { initSyncCursor(); } catch (e) {}
+              saveState();
+              renderAllViews();
+              showToast('🗑 已重置');
+            };
+
+            // 标题栏拖拽：按下绑在本元素上（随面板销毁），移动/抬起只在全局绑一次
+            installDragOnce();
+            const header = modal.querySelector('#st-wh-drag-header');
+            header.addEventListener('mousedown', function (e) {
+              if (e.target.closest('button')) return;
+              beginModalDrag(modal, e.clientX, e.clientY);
+            });
+            header.addEventListener('touchstart', function (e) {
+              if (e.target.closest('button')) return;
+              const tp = e.touches[0];
+              if (tp) beginModalDrag(modal, tp.clientX, tp.clientY);
+            }, { passive: true });
+          }
+
+          // —— 拖拽：一份状态，一套全局监听，切多少次档都不会叠加 ——
+          let _dragModal = null, _dragOn = false, _dragSX = 0, _dragSY = 0, _dragIL = 0, _dragIT = 0;
+          let _dragBound = false;
+          function beginModalDrag(modal, cx, cy) {
+            if (!modal) return;
+            const r = modal.getBoundingClientRect();
+            modal.style.transform = 'none';
+            modal.style.left = r.left + 'px';
+            modal.style.top = r.top + 'px';
+            _dragModal = modal; _dragOn = true;
+            _dragSX = cx; _dragSY = cy; _dragIL = r.left; _dragIT = r.top;
+          }
+          function moveModalDrag(cx, cy) {
+            if (!_dragOn || !_dragModal || !_dragModal.parentNode) return;
+            const nl = Math.max(10, Math.min(hostWin.innerWidth - 100, _dragIL + cx - _dragSX));
+            const nt = Math.max(10, Math.min(hostWin.innerHeight - 80, _dragIT + cy - _dragSY));
+            _dragModal.style.left = nl + 'px';
+            _dragModal.style.top = nt + 'px';
+          }
+          function installDragOnce() {
+            if (_dragBound) return;
+            _dragBound = true;
+            onDoc('mousemove', function (e) { moveModalDrag(e.clientX, e.clientY); });
+            onDoc('mouseup', function () { _dragOn = false; });
+            onDoc('touchmove', function (e) { const tp = e.touches[0]; if (tp) moveModalDrag(tp.clientX, tp.clientY); }, { passive: true });
+            onDoc('touchend', function () { _dragOn = false; });
+          }
+
+          // ============================================================
+          // 11. 打开 / 关闭
+          // ============================================================
+          function openPanel() {
+            injectStyles();
+            if (refreshScopeIfNeeded()) {
+              const old = hostDoc.getElementById('st-wh-modal-wrap');
+              if (old) old.remove();
+            }
+            const b = hostDoc.getElementById('st-wh-float-ball');
+            if (b) b.classList.add('panel-open');
+            syncDataFromChat();
+            const modal = buildModalDOM();
+            modal.classList.add('open');
+            renderAllViews();
+          }
+
+          function closeModal() {
+            const modal = hostDoc.getElementById('st-wh-modal-wrap');
+            if (modal) modal.classList.remove('open');
+            const b = hostDoc.getElementById('st-wh-float-ball');
+            if (b) b.classList.remove('panel-open');
+            // 关闭面板只关面板，不同步、不往输入框塞任何东西（只认手动点「立即同步」）
+          }
+
+          // ============================================================
+          // 12. 启动
+          // ============================================================
+          function cleanupHostUI() {
+            try {
+              if (visTimer) clearInterval(visTimer);
+              if (hostWin.__stWhChoiceTimer) { clearInterval(hostWin.__stWhChoiceTimer); hostWin.__stWhChoiceTimer = null; }
+              if (window.__stWhChoiceTimer) { clearInterval(window.__stWhChoiceTimer); window.__stWhChoiceTimer = null; }
+              ['st-wh-modal-wrap', 'st-wh-float-ball', 'st-wh-pixel-toast', 'st-wh-choice-bar', 'st-wh-av-layer'].forEach(function (id) {
+                const el = hostDoc.getElementById(id);
+                if (el && el.parentNode) el.parentNode.removeChild(el);
+              });
+              const st = hostDoc.getElementById('st-wh-stardew-styles');
+              if (st && st.parentNode) st.parentNode.removeChild(st);
+              if (hostWin.__whPanelCleanup) hostWin.__whPanelCleanup();
+            } catch (e) {}
+          }
+
+          injectStyles();
+          createFloatBall();
+          buildModalDOM();
+          installSilentHook();
+          installRoundTick();
+          installAutoSync();
+          setTimeout(function () {
+            // 已有存档的档绝不动游标，否则失败积压的正文会被永久跳过
+            try { resetSyncCursorIfFresh(); } catch (e) {}
+            try { updateSyncWarn(); } catch (e) {}
+            try {
+              const cfg2 = getActiveApi();
+              if (!cfg2 || !cfg2.base || !cfg2.key || !cfg2.model) {
+                console.log('[万界快穿面板] 副 API 未配置：面板不会自动更新');
+              }
+            } catch (e) {}
+          }, 1500);
+
+          try {
+            var _whBtnReg = null;
+            try { if (typeof eventOnButton === 'function') _whBtnReg = eventOnButton; } catch (e) {}
+            if (!_whBtnReg) { try { if (typeof hostWin.eventOnButton === 'function') _whBtnReg = hostWin.eventOnButton; } catch (e) {} }
+            if (!_whBtnReg) { try { if (typeof window !== 'undefined' && window.eventOnButton) _whBtnReg = window.eventOnButton; } catch (e) {} }
+            if (_whBtnReg) {
+              _whBtnReg('🧭 快穿面板', function () { openPanel(); });
+            } else {
+              try { console.warn('[万界快穿面板] 未检测到 eventOnButton，脚本按钮入口不可用（悬浮球仍可使用）'); } catch (e) {}
+            }
+          } catch (e) {}
+
+          let visTimer = null;
+          let _lastChatVisible = null;
+          try {
+            visTimer = hostWin.setInterval(function () {
+              if (!appState.ui.showFloatBall) return;
+              if (!appState.ui.chatOnly) return;
+              const vis = isChatView();
+              if (vis === _lastChatVisible) return;
+              _lastChatVisible = vis;
+              applyEntryVisibility();
+            }, 1500);
+          } catch (e) {}
+          try {
+            onDoc('visibilitychange', function () { applyEntryVisibility(); });
+          } catch (e) {}
+
+          try {
+            window.addEventListener('pagehide', cleanupHostUI);
+            window.addEventListener('unload', cleanupHostUI);
+          } catch (e) {}
+          try {
+            const EV = hostWin.tavern_events || {};
+            ['SCRIPT_UNLOADED', 'SCRIPT_UNLOAD', 'SCRIPT_DISABLED'].forEach(function (n) {
+              if (EV[n] && typeof hostWin.eventOn === 'function') {
+                hostWin.eventOn(EV[n], function () { cleanupHostUI(); });
+              }
+            });
+          } catch (e) {}
+
+          try { syncNativeEntry(true); } catch (e) {}
+
+          // ============================================================
+          // v0.5.0 · 正则退役
+          // 正文不再输出数据块，躲猫猫的那条正则也就没用了。
+          // 旧版本自动写进设置的条目，这里只按 id / 名称清掉；
+          // 只删我们自己的那一条，玩家自己的正则一条都不动。
+          // ============================================================
+          const WH_REGEX_ID = 'st-wh-panel-hide';
+          const WH_REGEX_NAME = '万界快穿像素交互面板';
+
+          function isOurRegex(x) {
+            if (!x) return false;
+            // 只认自己留下的指纹：固定 id，或旧版本写入时打的 scriptName。
+            // 不再按 findRegex 包含 <wh_panel> 判断，免得把玩家自己写的同类正则一起删掉。
+            if (String(x.id || '') === WH_REGEX_ID) return true;
+            if (x.scriptName === WH_REGEX_NAME) return true;
+            return false;
+          }
+
+          function retireWhRegex() {
+            try {
+              const stc = (hostWin.SillyTavern && typeof hostWin.SillyTavern.getContext === 'function')
+                ? hostWin.SillyTavern.getContext() : null;
+              if (!stc) return;
+              let list = null;
+              try {
+                if (stc.extensionSettings && Array.isArray(stc.extensionSettings.regex)) list = stc.extensionSettings.regex;
+              } catch (e) {}
+              if (!Array.isArray(list)) {
+                try {
+                  if (hostWin.power_user && Array.isArray(hostWin.power_user.regex)) list = hostWin.power_user.regex;
+                } catch (e) {}
+              }
+              if (!Array.isArray(list)) return;
+              const before = list.length;
+              const kept = list.filter(function (x) { return !isOurRegex(x); });
+              if (kept.length === before) return;
+              // 就地改原数组（extensionSettings.regex 是引用），再把引用指过去，两条路都走一遍
+              list.length = 0;
+              kept.forEach(function (x) { list.push(x); });
+              try {
+                if (stc.extensionSettings && Array.isArray(stc.extensionSettings.regex)) stc.extensionSettings.regex = list;
+                if (hostWin.power_user && Array.isArray(hostWin.power_user.regex) && hostWin.power_user.regex !== list) {
+                  const pl = hostWin.power_user.regex;
+                  const pk = pl.filter(function (x) { return !isOurRegex(x); });
+                  pl.length = 0;
+                  pk.forEach(function (x) { pl.push(x); });
+                }
+              } catch (e) {}
+              try { if (stc.saveSettingsDebounced) stc.saveSettingsDebounced(); } catch (e) {}
+              console.log('[万界快穿面板] 已移除旧版隐藏面板正则，正文不再需要它');
+            } catch (e) {}
+          }
+
+          setTimeout(retireWhRegex, 1500);
+          setTimeout(retireWhRegex, 6000);
+
+          hostWin.openWorldHopModal = openPanel;
+
+          console.log('[万界快穿面板] v' + VER + ' 正文纯净·副 API 抽取·逐段增量');
+        })();
+
+      })();
+    } catch (e) {
+      console.error('[万界快穿面板] 启动失败：', e);
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
