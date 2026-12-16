@@ -683,15 +683,74 @@
             const list = appState.pending || [];
             if (!list.length) { showToast('没有待同步的变动'); return; }
             if (immediateSend) {
-              sendAndTriggerAI(buildPendingLine(), true, { noPending: true });
+              // 面板自己的动作永远不进聊天。这里只保留一次隐藏注入，绝不拼成消息发出去。
+              injectPendingPrompt();
+              showToast('已挂上，下一轮自动带上');
               return;
             }
             // 静默挂载：不碰输入框，玩家该说什么还是自己说
             if (injectPendingPrompt()) {
               showToast('📥 已挂到下一轮，不占你的输入框');
             } else {
-              showToast('⚠ 酒馆助手不可用，没法静默挂载；点「立即同步给AI」直接发一次');
+              showToast('⚠ 酒馆助手没响应，这条变动暂时挂不上；刷新一下酒馆再试');
             }
+          }
+
+          // 001 吐槽气泡：点名字才出来，不占正文、不打扰剧情
+          const SYS_LINES = {
+            '毒舌': ['别磨蹭了。', '这步走得像个刚学会走路的人。', '我说过什么来着。', '行吧，至少没死。', '记着，你欠我一个世界。', '你确定我不是在替你收尸。'],
+            '高冷': ['嗯。', '继续。', '别让我等。', '这不算什么本事。', '做完了再说。', '我看得见。'],
+            '腹黑': ['有意思。', '你这一步，我记下了。', '要不要我提醒你上次也这么想？', '随便你，反正账在我这儿。', '再走一步看看。', '你比我以为的耐心。'],
+            '软萌': ['宿主你还好吗？', '要不要歇一下呀。', '这次稳一点好不好。', '我看到啦，记下了。', '慢慢来，不急的。', '别硬撑嘛。']
+          };
+          let _bubbleTimer = null;
+          function hideSysBubble() {
+            const b = hostDoc.getElementById('st-wh-001-bubble');
+            if (b) b.style.display = 'none';
+            if (_bubbleTimer) { clearTimeout(_bubbleTimer); _bubbleTimer = null; }
+          }
+          function toggleSysBubble() {
+            const b = hostDoc.getElementById('st-wh-001-bubble');
+            const t = hostDoc.getElementById('st-wh-001-bubble-txt');
+            if (!b || !t) return;
+            if (b.style.display !== 'none') { hideSysBubble(); return; }
+            const p = appState.player;
+            const persona = String((p.sys && p.sys.persona) || '毒舌');
+            let line = String((p.sys && p.sys.sysLine) || '').trim();
+            const fresh = appState.sysLineAt && (Date.now() - appState.sysLineAt < 1000 * 60 * 30);
+            if (!line || !fresh) {
+              const pool = SYS_LINES[persona] || SYS_LINES['毒舌'];
+              const r = parseInt(p.round, 10) || 0;
+              line = pool[r % pool.length];
+            }
+            t.textContent = line;
+            b.style.display = 'block';
+            if (_bubbleTimer) clearTimeout(_bubbleTimer);
+            _bubbleTimer = setTimeout(hideSysBubble, 5000);
+          }
+
+          // 人脉雷达双视图：地图 / 列表。默认地图，人多时列表更快
+          function npcView() {
+            const ui = appState.ui || (appState.ui = {});
+            if (ui.npcView !== 'list' && ui.npcView !== 'map') ui.npcView = 'map';
+            return ui.npcView;
+          }
+          function setNpcView(v) {
+            const ui = appState.ui || (appState.ui = {});
+            ui.npcView = (v === 'list') ? 'list' : 'map';
+            try { saveState(); } catch (e) {}
+            applyNpcView();
+          }
+          function applyNpcView() {
+            const v = npcView();
+            const m = hostDoc.getElementById('st-wh-npc-map');
+            const l = hostDoc.getElementById('st-wh-npc-list');
+            const bm = hostDoc.getElementById('st-wh-npc-view-map');
+            const bl = hostDoc.getElementById('st-wh-npc-view-list');
+            if (m) m.style.display = (v === 'map') ? 'block' : 'none';
+            if (l) l.style.display = (v === 'map') ? 'none' : 'block';
+            if (bm) bm.classList.toggle('on', v === 'map');
+            if (bl) bl.classList.toggle('on', v === 'list');
           }
 
           function markBound() {
@@ -757,6 +816,8 @@
             const all = chatSegments();
             const s = ensureSyncState();
             s.lastIdx = all.length ? all[all.length - 1].idx : -1;
+            // 现有的正文一律记为「见过」，新档不该把前情全抽一遍重复记账
+            s.seen = all.map(function (m) { return textSig(String(m.text || '')); }).filter(Boolean).slice(-80);
             s.fails = 0;
             s.failFrom = -1;
             s.busy = false;
@@ -1207,9 +1268,9 @@
             '"subs":[{"desc":"已接支线","status":"进行中/可交付/已完成/已过期","reward":"奖励","due":"截止，没变就原样照抄"}],' +
             '"sale":[{"name":"限时商品","price":"价格","expire":"剩余上架时间","desc":"效果"}],' +
             '"bag":["12个格子，空位写空置格"],' +
-            '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字"},' +
-            '"npcList":[{"name":"姓名","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
-            '"sys":{"persona":"当前性格","score":"本轮评分 0~100","violation":"本轮违规，没有写无"},' +
+            '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字","zones":["这个世界的 6~8 个场域名，两个到五个字的词，如书房、庭院、商会、码头、城外"]},' +
+            '"npcList":[{"name":"姓名","tag":"伪主角/原主角/{{char}}/可攻略配角，只能填这四个之一","romance":"可攻略/不可攻略","affinity":"好感 0~100 的整数，只对可攻略的人填，其他留空","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
+            '"sys":{"persona":"当前性格","score":"本轮评分 0~100","violation":"本轮违规，没有写无","sysLine":"001 看到这一轮最想吐槽的一句话，30字内，可以阴阳，可以空"},' +
             '"cleared":[{"world":"结算的副本名","rank":"S/A/B/C","note":"一句话结局","title":"称号"}],' +
             '"choices":[{"act":"此刻能做的具体事，不超过12字","dir":"一句方向，不超过16字"}]' +
           '};'
@@ -1229,7 +1290,70 @@
             if (typeof s.lastIdx !== 'number') s.lastIdx = -1;
             if (typeof s.fails !== 'number') s.fails = 0;
             if (typeof s.failFrom !== 'number') s.failFrom = -1;
+            if (!Array.isArray(s.seen)) s.seen = [];
+            if (!Array.isArray(s.log)) s.log = [];
+            // 存档里带着 busy=true 一定是上次没跑完就退了（切页、断网、进程被杀）。
+            // 页面刚起来的时候不可能有请求在跑，直接放锁，否则这个档以后再也不会自动抽。
+            if (s.busy === true && !s.busyAt) { s.busy = false; }
             return s;
+          }
+
+          // 思维链、注释、样式脚本不参与抽取，也绝不进正文——有些预设会把推理写在注释里
+          function stripThink(t) {
+            let s = String(t || '');
+            s = s.replace(/<!--[\s\S]*?-->/g, '');
+            ['thinking', 'reasoning', 'thought', 'analysis'].forEach(function (tag) {
+              s = s.replace(new RegExp('<' + tag + '[^>]*>[\\s\\S]*?<\\/' + tag + '>', 'gi'), '');
+            });
+            s = s.replace(/<style[\s\S]*?<\/style>/gi, '');
+            s = s.replace(/<script[\s\S]*?<\/script>/gi, '');
+            return s;
+          }
+
+          // 日期直接从正文里抓，不依赖模型报。格式不写死，按序试、命中即停，同段取最后一个。
+          function grabDate(t) {
+            const s = String(t || '');
+            const pats = [
+              /时间[：:][ \t]*([^\n]{1,40})/g,
+              /(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日[^\n]{0,12})/g,
+              /(\d{1,2}\s*月\s*\d{1,2}\s*日[^\n]{0,12})/g,
+              /(\S{2,4}年\S{1,2}月\S{1,3}[^\n]{0,8})/g,
+              /(第\s*\d+\s*[日天][^\n]{0,6})/g
+            ];
+            for (let i = 0; i < pats.length; i++) {
+              const m = s.match(pats[i]);
+              if (m && m.length) {
+                let hit = String(m[m.length - 1]);
+                hit = hit.replace(/^时间[：:]\s*/, '').trim().slice(0, 40);
+                if (hit && hit.length > 3) return hit;
+              }
+            }
+            return '';
+          }
+
+          // 正文指纹：只认内容，不认楼层。
+          // 楼层号会被摘要插件收走、被删楼、被重排，靠它判断「这段抽过没有」迟早失效；
+          // 只要这段字还在桌面上，指纹就认得出是同一段。
+          function textSig(t) {
+            const s = String(t || '').replace(/\s+/g, '').slice(0, 400);
+            let h = 5381;
+            for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+            return (h >>> 0).toString(36) + ':' + s.length;
+          }
+
+          function markSeenSig(sig) {
+            const s = ensureSyncState();
+            if (!sig) return;
+            if (s.seen.indexOf(sig) < 0) s.seen.push(sig);
+            if (s.seen.length > 80) s.seen = s.seen.slice(-80);
+          }
+
+          function pushSyncLog(rec) {
+            try {
+              const s = ensureSyncState();
+              s.log.push(Object.assign({ at: Date.now() }, rec || {}));
+              if (s.log.length > 8) s.log = s.log.slice(-8);
+            } catch (e) {}
           }
 
           function chatSegments() {
@@ -1296,15 +1420,27 @@
               s.lastIdx = all[all.length - 1].idx;
               saveState();
             }
+            // 反向的坑：游标是 -1 但指纹库已经有东西，说明状态被重置过。
+            // 这时候拿 -1 去比楼层会把全部前情重抽一遍，直接按指纹库的进度夹到末尾
+            if (all.length && s.lastIdx < 0 && s.seen.length) {
+              s.lastIdx = all[all.length - 1].idx;
+              saveState();
+            }
             const segs = [];
             all.forEach(function (m) {
-              if (m.idx <= s.lastIdx) return;
-              const clean = String(m.text)
+              const clean = stripThink(String(m.text))
                 .replace(/<wh_panel>[\s\S]*?<\/wh_panel>/gi, '')
                 .replace(/\[WH_PANEL\][\s\S]*?\[\/WH_PANEL\]/gi, '')
                 .replace(/^[ \t]*CHOICE[ \t]*[|｜].*$/gim, '')
                 .trim();
-              if (clean) segs.push({ idx: m.idx, text: clean });
+              if (!clean) return;
+              const sig = textSig(clean);
+              // 两个判据任意一个成立就算新：楼层比游标新，或者这段内容没见过。
+              // 摘要插件把旧楼收走导致楼层号失效时，指纹这条能兜住。
+              const byIdx = m.idx > s.lastIdx;
+              const bySig = s.seen.indexOf(sig) < 0;
+              if (!byIdx && !bySig) return;
+              segs.push({ idx: m.idx, text: clean, sig: sig });
             });
             return { segs: segs, lastAll: all.length ? all[all.length - 1].idx : -1 };
           }
@@ -1336,20 +1472,109 @@
             syncWarnSet('hide');
           }
 
+          // 抽取器手里只有正文，它不可能凭空知道「这个世界本来就该有哪些人」。
+          // 原世界的底子全在角色卡里（人设、场景、开场白），这里读出来当素材喂给它。
+          function getCharCardBrief() {
+            const cut = function (s, n) { return String(s || '').replace(/\r/g, '').trim().slice(0, n); };
+            let card = null;
+            try {
+              const ctx = getSTContext();
+              if (ctx) {
+                const arr = ctx.characters;
+                if (Array.isArray(arr) && arr.length) {
+                  let ch = null;
+                  const id = Number(ctx.characterId);
+                  if (!isNaN(id) && arr[id]) ch = arr[id];
+                  if (!ch && ctx.name2) ch = arr.filter(function (x) { return x && x.name === ctx.name2; })[0] || null;
+                  if (!ch && arr.length === 1) ch = arr[0];
+                  if (ch) card = ch;
+                }
+              }
+            } catch (e) {}
+            // 原生上下文读不到时，试酒馆助手（不同版本方法名不一样，能中一个就行）
+            if (!card) {
+              try {
+                const th = hostWin.TavernHelper || window.TavernHelper;
+                if (th && typeof th.getCharData === 'function') card = th.getCharData();
+              } catch (e) {}
+              try {
+                if (!card) {
+                  const th = hostWin.TavernHelper || window.TavernHelper;
+                  if (th && typeof th.getCharacter === 'function') card = th.getCharacter();
+                }
+              } catch (e) {}
+            }
+            if (!card || typeof card !== 'object') return '';
+            const nm = cut(card.name, 40);
+            const desc = cut(card.description, 5000);
+            const pers = cut(card.personality, 1200);
+            const scen = cut(card.scenario, 2000);
+            const first = cut(card.first_mes || card.firstMessage, 800);
+            if (!desc && !pers && !scen && !first) return '';
+            let out = '\n\n【角色卡原设定（作者写的，不是正文，世界与重要人物的底子在这里）】';
+            if (nm) out += '\n角色：' + nm;
+            if (desc) out += '\n人设：' + desc;
+            if (pers) out += '\n性格：' + pers;
+            if (scen) out += '\n场景：' + scen;
+            if (first) out += '\n开场：' + first;
+            return out;
+          }
+
           function autoSync(opts) {
             opts = opts || {};
             // 后台跑的时候面板可能没打开过；先确认 appState 属于当前这条聊天
             try { refreshScopeIfNeeded(); } catch (e) {}
             const s = ensureSyncState();
-            if (s.busy) return Promise.resolve(false);
+            if (s.busy) {
+              // 上一次请求卡住（手机断网、接口挂起、页面切走）会把 busy 永远钉在 true，
+              // 之后每一轮都在这里静默跳过，看上去就是「面板再也不更新」。
+              const held = Date.now() - Number(s.busyAt || 0);
+              if (held > 120000) {
+                s.busy = false;
+                s.busyAt = 0;
+                pushSyncLog({ read: 0, took: 0, res: '上一次请求卡住 ' + Math.round(held / 1000) + 's，已强制解锁' });
+                try { setSyncBusy(false); } catch (e) {}
+              } else {
+                // 正常情况下跳过也要留痕，不然玩家只会看到「点了没反应」
+                const _lg = Array.isArray(s.log) ? s.log : [];
+                const _l0 = _lg[_lg.length - 1];
+                if (!_l0 || !_l0.busy || Date.now() - Number(_l0.at || 0) > 60000) {
+                  pushSyncLog({ read: 0, took: 0, busy: true, res: '上一次还在跑，本轮跳过' });
+                }
+                return Promise.resolve(false);
+              }
+            }
+            // 重读模式：这几段以前已经计过分、动过账，这一次只校准面板文字，不许再算一遍钱和进度
+            let _replayMode = false;
             const cfg = getActiveApi();
             if (!cfg || !cfg.base || !cfg.key || !cfg.model) return Promise.resolve(false);
 
             const got = collectNewSegments();
             let segs = got.segs;
             if (!segs.length) {
-              if (opts.manual) showToast('面板已是最新，没有新正文可抽');
-              return Promise.resolve(false);
+              // 手动点同步却卡在末尾：不是没东西可抽，是游标已经顶到最后一条了。
+              // 这种情况退回去重读最近几段，用新素材把面板重新校准一遍，别让玩家点了没反应。
+              if (opts.manual || opts.force) {
+                const all = chatSegments();
+                const back = Math.max(1, Math.min(Number(opts.force) || 3, all.length));
+                const tail = all.slice(all.length - back).map(function (m) {
+                  const clean = String(m.text)
+                    .replace(/<wh_panel>[\s\S]*?<\/wh_panel>/gi, '')
+                    .replace(/\[WH_PANEL\][\s\S]*?\[\/WH_PANEL\]/gi, '')
+                    .replace(/^[ \t]*CHOICE[ \t]*[|｜].*$/gim, '')
+                    .trim();
+                  return { idx: m.idx, text: clean };
+                }).filter(function (m) { return m.text; });
+                if (!tail.length) {
+                  showToast('这条聊天里还没读到正文，先聊一句再点我');
+                  return Promise.resolve(false);
+                }
+                segs = tail;
+                _replayMode = true;
+                showToast('已是最新，改为重读最近 ' + tail.length + ' 段重新校准');
+              } else {
+                return Promise.resolve(false);
+              }
             }
             // 一次最多 8 段；超出的留到下一轮（取最早的 8 段，游标只推到本批末尾，绝不跳过）
             if (segs.length > 8) segs = segs.slice(0, 8);
@@ -1372,9 +1597,27 @@
               lore: p.lore, npcList: p.npcList
             });
 
+            // 只留结尾会把开头的世界观、卷名、场景交代切掉，抽取器就永远建不起世界概述。
+            // 头尾各留一段，中间省略，两头的信息都不丢。
+            const clip = function (t) {
+              const str = String(t || '');
+              if (str.length <= 2600) return str;
+              return str.slice(0, 1300) + '\n…（中间省略）…\n' + str.slice(-1300);
+            };
             const body = segs.map(function (x, i) {
-              return '【第' + (i + 1) + '段】\n' + String(x.text).slice(-2400);
+              return '【第' + (i + 1) + '段】\n' + clip(x.text);
             }).join('\n\n');
+
+            // 日期本地先抓一遍：模型经常把它当卷标题不敢用，等它回包这条就永远是「未记录」。
+            // 抓到了直接写，抓不到才交给模型。
+            try {
+              let _dh = '';
+              segs.forEach(function (x) { const d = grabDate(x.text); if (d) _dh = d; });
+              if (_dh && _dh !== String(p.date || '')) {
+                p.date = _dh;
+                try { saveState(); } catch (e) {}
+              }
+            } catch (e) {}
 
             const sys = '你是快穿语C面板的数据抽取器。根据新增正文，更新面板状态。只输出一个 JSON 对象，不要解释，不要代码块。' +
               '正文里没提到的字段一律沿用上一次的值，不许自己补、不许清空；支线的 due 必须原样照抄上一次的数据，除非正文明确写了新期限。' +
@@ -1387,16 +1630,30 @@
               'sys.score 是这几段里玩家做法的评分（0~100，基准 60），sys.violation 没有写无。' +
               'cleared 只在副本正式结算时填，其余时候给空数组。结构：' + PANEL_JSON_SCHEMA;
 
+            let sysFull = sys +
+              'lore.world 写这个世界是什么地方、什么时代、什么规矩；lore.fault 写它正在出什么毛病；lore.end 写如果没人管会烂成什么样。' +
+              '世界全貌按角色卡原设定写，正文没交代的部分以角色卡为准，两边都没有就留空，不许编。' +
+              'lore.zones 是这个世界的场域清单，开场那轮给 6~8 个短名（书房、庭院、商会、码头、城外这种），之后没变就原样照抄。' +
+              'npcList 的判据是「这个人对剧情有分量」：角色卡里写明的主角、反派、核心配角只要在这一段里露过面，必须收进来，不许因为正文只提了一句就漏掉；' +
+              '只是背景板、露一面就没戏的过场人物，不要为了凑数收进来。' +
+              'tag 只有四个值：伪主角（气运之子，主线压的就是他，只提了名字也要收）、原主角（原男主原女主）、{{char}}（跟随穿越的那位）、可攻略配角（原作里本来就有分量、且能发展感情线的人）。' +
+              'romance 只看这段关系里谁握主动权：掌权、掌资源、掌决策的一方填「可攻略」，依附、被安排、被支配的一方填「不可攻略」。辈分不是门槛，功能位不算人。' +
+              'affinity 是好感 0~100，只对可攻略的人给，按正文里实际发生的事推进，没进展就照抄上一次，不许凭感觉涨。' +
+              'zone 填他此刻所在的场域，必须从 lore.zones 里挑一个，挑不到就按最接近的填。' +
+              'sys.sysLine 是 001 看到这一轮最想吐槽的一句话，30 字内，可以阴阳、可以刻薄，不许是夸奖，不许解释剧情，凑不出就留空。' +
+              getCharCardBrief();
+
             const user = '【上一次面板数据】' + last + '\n\n【新增正文，共 ' + segs.length + ' 段】\n' + body +
               '\n\n请输出更新后的 JSON。';
 
             s.busy = true;
+            s.busyAt = Date.now();
             try { setSyncBusy(true); } catch (e) {}
             updateSyncWarn();
             if (opts.manual) showToast('🔄 正在同步面板…');
 
             return callSecondaryAPI([
-              { role: 'system', content: sys },
+              { role: 'system', content: sysFull },
               { role: 'user', content: user }
             ], 2200).then(function (text) {
               const obj = extractJson(text);
@@ -1406,8 +1663,10 @@
                 console.warn('[万界快穿面板] 回包时聊天已切换（' + scopeAtStart + ' → ' + chatScope() + '），本次结果已丢弃');
                 return false;
               }
-              applySyncResult(obj, segs, snap);
+              applySyncResult(obj, segs, snap, { noDelta: _replayMode });
               s.lastIdx = segs[segs.length - 1].idx;
+              segs.forEach(function (x) { markSeenSig(x.sig || textSig(x.text)); });
+              pushSyncLog({ read: (got && got.segs ? got.segs.length : segs.length), took: segs.length, head: String((segs[0] && segs[0].text) || '').replace(/\s+/g, ' ').slice(0, 36), res: _replayMode ? '重读校准成功' : '成功' });
               s.fails = 0;
               s.failFrom = -1;
               s.lastOkAt = Date.now();
@@ -1416,6 +1675,7 @@
               if (opts.manual) showToast('✨ 面板已同步');
               return true;
             }).catch(function (err) {
+              pushSyncLog({ read: (got && got.segs ? got.segs.length : segs.length), took: segs.length, head: String((segs[0] && segs[0].text) || '').replace(/\s+/g, ' ').slice(0, 36), res: '失败：' + String((err && err.message) || err || '未知').slice(0, 40) });
               s.fails = Number(s.fails || 0) + 1;
               if (Number(s.failFrom) < 0) s.failFrom = segs[0].idx;
               saveState();
@@ -1426,14 +1686,26 @@
               return false;
             }).then(function (ok) {
               s.busy = false;
+              s.busyAt = 0;
               try { setSyncBusy(false); } catch (e) {}
               updateSyncWarn();
               return ok;
+            }, function (err) {
+              // 前面任何一步炸了也要把锁放掉，否则这个档从此再也不抽
+              s.busy = false;
+              s.busyAt = 0;
+              try { setSyncBusy(false); } catch (e) {}
+              updateSyncWarn();
+              throw err;
             });
           }
 
-          function applySyncResult(o, segs, snap) {
+          function applySyncResult(o, segs, snap, opts) {
             if (!o || typeof o !== 'object') return;
+            if (opts && opts.noDelta) {
+              // 重读旧的段落：文字、人物、世界都可以按新素材修正，但气运进度和星币不能再动一次
+              o = Object.assign({}, o, { deltas: [], mainQuestDeltas: [], mainQuestProgress: undefined, coinDelta: 0 });
+            }
             const p = appState.player;
             const backup = JSON.stringify(p);
             try {
@@ -1580,11 +1852,18 @@
 
               // ⑦ 世界档案（锁定后不再被覆盖）
               if (o.lore && typeof o.lore === 'object' && o.lore.world && !(appState.flags && appState.flags.loreLocked)) {
+                const _prevZones = (p.lore && Array.isArray(p.lore.zones)) ? p.lore.zones : [];
                 p.lore = {
                   world: String(o.lore.world || '').trim(),
                   fault: String(o.lore.fault || '').trim(),
-                  end: String(o.lore.end || '').trim()
+                  end: String(o.lore.end || '').trim(),
+                  zones: (Array.isArray(o.lore.zones) && o.lore.zones.length)
+                    ? o.lore.zones.map(function (z) { return String(z || '').trim(); }).filter(Boolean).slice(0, 10)
+                    : _prevZones
                 };
+                // 按世界名分档存一份，回家再回来时概述还在
+                if (!appState.loreAt) appState.loreAt = {};
+                appState.loreAt[p.inst ? (String(p.world || '') || '__inst') : '__home'] = p.lore;
               }
 
               // ⑧ 人物册：按名字合并，本轮没提到的不删，只标 stale；上限 8
@@ -1609,6 +1888,31 @@
                   .concat(staleList.map(function (n) { return Object.assign({}, n, { stale: true }); }))
                   .filter(function (n) { return n && n.name; })
                   .slice(0, 8);
+
+                // 好感结算：1 点好感 = 1 星币。只付增量、只认历史最高，跌了不退、涨回去也不补发。
+                if (!appState.affinityPaid || typeof appState.affinityPaid !== 'object') appState.affinityPaid = {};
+                if (!appState.affinityShown || typeof appState.affinityShown !== 'object') appState.affinityShown = {};
+                let _likeGain = 0, _likeWho = '';
+                p.npcList.forEach(function (n) {
+                  if (!n || !n.name) return;
+                  const _rm = String(n.romance || '');
+                  if (_rm.indexOf('不可攻略') >= 0 || _rm.indexOf('可攻略') < 0) { appState.affinityShown[n.name] = 0; return; }
+                  let cur = parseInt(n.affinity, 10);
+                  if (isNaN(cur)) cur = 0;
+                  cur = Math.max(0, Math.min(100, cur));
+                  const paid = parseInt(appState.affinityPaid[n.name], 10) || 0;
+                  if (cur > paid) {
+                    _likeGain += (cur - paid);
+                    _likeWho = n.name;
+                    appState.affinityPaid[n.name] = cur;
+                  }
+                  appState.affinityShown[n.name] = cur;
+                });
+                if (_likeGain > 0) {
+                  p.coins = String(Math.max(0, coinsNum() + _likeGain));
+                  try { flashCoins(); } catch (e) {}
+                  try { showToast('💗 ' + _likeWho + ' 好感 +' + _likeGain + '，星币 +' + _likeGain); } catch (e) {}
+                }
               }
 
               // ⑨ 001 的性格与评分
@@ -1617,6 +1921,10 @@
                 if (o.sys.persona) p.sys.persona = String(o.sys.persona).trim();
                 if (o.sys.score !== undefined && o.sys.score !== null) p.sys.score = String(o.sys.score).trim();
                 if (o.sys.violation !== undefined && o.sys.violation !== null) p.sys.violation = String(o.sys.violation).trim();
+                if (o.sys.sysLine !== undefined && o.sys.sysLine !== null) {
+                  const _sl = String(o.sys.sysLine).trim().slice(0, 40);
+                  if (_sl) { p.sys.sysLine = _sl; appState.sysLineAt = Date.now(); }
+                }
               }
 
               // ⑩ 通关档案：走现成的 mergeCleared（去重 / 更新 / 上限 30）
@@ -1851,14 +2159,20 @@
               if (lore.world) txt += '世界：' + lore.world + '\n';
               if (lore.fault) txt += '病灶：' + lore.fault + '\n';
               if (lore.end) txt += '走向：' + lore.end + '\n';
+              if (Array.isArray(lore.zones) && lore.zones.length) {
+                txt += '场域：' + lore.zones.join('、') + '\n';
+              }
               people.slice(0, 8).forEach(function (n) {
-                const bits = [n.role, n.state, n.location].filter(Boolean).join('｜');
+                const bits = [n.tag, n.role, n.state, n.location].filter(Boolean).join('｜');
                 txt += '人物 ' + (n.name || '') + '：' + bits + (n.note ? '｜' + n.note : '') +
                   (n.persona ? '｜脾性 ' + n.persona : '') +
                   (n.want ? '｜想要 ' + n.want : '') +
-                  (n.attitude ? '｜对你 ' + n.attitude : '') + '\n';
+                  (n.attitude ? '｜对你 ' + n.attitude : '') +
+                  (n.plan ? '｜接下来 ' + n.plan : '') +
+                  (n.secret ? '｜暗处 ' + n.secret : '') + '\n';
               });
               txt += '这些人的脾性、目标与立场已经定下，各自在推进自己的事，不因 {{user}} 出现而改变，也不会因为被看穿就变蠢。';
+              txt += '「接下来」是他自己的日程，按它推进，不必等玩家登门；「暗处」只能靠细节暗示，不许说破，也不许让他自己讲出来。';
               th.injectPrompt({
                 id: 'wh-lore',
                 role: 'system',
@@ -2462,6 +2776,55 @@
               .st-wh-npc-note { font-size: 12px; color: var(--wh-ink); line-height: 1.6; margin-top: 2px; padding-left: 7px; border-left: 2px solid var(--wh-border); }
               .st-wh-npc-lock-tip { font-size: 11px; line-height: 1.6; color: var(--wh-red-dark); background: var(--wh-surface); border: 1px dashed var(--wh-pink); border-radius: 4px; padding: 7px 9px; margin-bottom: 9px; }
               .st-wh-npc-card.locked { background: var(--wh-surface); }
+              /* ===== 人脉雷达 v0.5.4 新版：两层卡片 + 标签 + 好感 ===== */
+              .st-wh-npc-card2 { background: var(--wh-surface); border: 2px solid var(--wh-text2); border-radius: 5px; margin-bottom: 8px; box-shadow: inset 0 0 0 1px var(--wh-chip-bd); overflow: hidden; }
+              .st-wh-npc-card2.isfake { border-color: #c0392b; box-shadow: 0 0 0 2px rgba(192,57,43,.18), inset 0 0 0 1px rgba(192,57,43,.25); }
+              .st-wh-npc-card2.islike { border-color: #b8860b; }
+              .st-wh-npc-card2.isfake.islike { border-color: #c0392b; }
+              .st-wh-npc-card2.gone { opacity: .76; }
+              .st-wh-npc-card2 > summary { display: flex; gap: 10px; align-items: flex-start; padding: 9px 11px; cursor: pointer; list-style: none; }
+              .st-wh-npc-card2 > summary::-webkit-details-marker { display: none; }
+              .st-wh-npc-smain { flex: 1 1 auto; min-width: 0; }
+              .st-wh-npc-badges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+              .st-wh-tagbadge { font-size: 10px; line-height: 16px; padding: 0 5px; border-radius: 3px; border: 1px solid var(--wh-chip-bd); background: var(--wh-chip-gold-bg); color: var(--wh-text); letter-spacing: .5px; }
+              .st-wh-tagbadge.fake { background: #c0392b; border-color: #c0392b; color: #fff; }
+              .st-wh-tagbadge.like { background: #fdf0f4; border-color: #d98aa0; color: #a4455e; }
+              .st-wh-tagbadge.orig { background: var(--wh-chip-bg); }
+              .st-wh-tagbadge.ch { background: var(--wh-chip-bg); }
+              .st-wh-tagbadge.side { background: var(--wh-chip-gold-bg); }
+              .st-wh-aff { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+              .st-wh-aff-bar { flex: 1 1 auto; height: 7px; border-radius: 4px; background: var(--wh-chip-bg); border: 1px solid var(--wh-chip-bd); overflow: hidden; }
+              .st-wh-aff-bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg,#e8a0b4,#c9738f); }
+              .st-wh-aff-num { font-size: 11px; color: var(--wh-text); min-width: 22px; text-align: right; }
+              .st-wh-aff-tier { font-size: 10px; color: var(--wh-text2); }
+              .st-wh-npc-more { flex: 0 0 auto; color: var(--wh-text2); font-size: 12px; transition: transform .18s; }
+              .st-wh-npc-card2[open] .st-wh-npc-more { transform: rotate(180deg); }
+              .st-wh-npc-body { padding: 0 11px 10px; border-top: 1px dashed var(--wh-chip-bd); }
+              .st-wh-npc-body .st-wh-npc-axis { border-top: none; }
+
+              /* 场域小地图 */
+              .st-wh-zmap { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 8px; }
+              .st-wh-zone { background: var(--wh-surface); border: 1px dashed var(--wh-brown-mid); border-radius: 6px; padding: 7px 8px 9px; }
+              .st-wh-zone.has { border-style: solid; }
+              .st-wh-zone-name { font-size: 11px; color: var(--wh-text); letter-spacing: 1px; margin-bottom: 6px; opacity: .85; }
+              .st-wh-zone-dots { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-height: 34px; }
+              .st-wh-zone-empty { color: var(--wh-text2); font-size: 12px; }
+              .st-wh-zone-more { font-size: 11px; color: var(--wh-text2); background: var(--wh-chip-bg); border: 1px solid var(--wh-chip-bd); border-radius: 10px; padding: 0 6px; }
+              .st-wh-zdot { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; background: none; border: none; padding: 0; cursor: pointer; }
+              .st-wh-zdot > :first-child, .st-wh-zdot img { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--wh-text2); background: var(--wh-chip-bg); display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--wh-ink); object-fit: cover; }
+              .st-wh-zdot.isfake > :first-child { border-color: #c0392b; box-shadow: 0 0 0 2px rgba(192,57,43,.22); }
+              .st-wh-zdot.islike > :first-child { border-color: #b8860b; }
+              .st-wh-zdot.gone { opacity: .5; }
+              .st-wh-zdot-name { font-size: 9px; color: var(--wh-text2); max-width: 44px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+              .st-wh-mini-btn.on { background: var(--wh-text2); color: #fff; border-color: var(--wh-text2); }
+
+              /* 001 吐槽气泡 */
+              .st-wh-name-line { position: relative; }
+              .st-wh-001-bubble { position: absolute; left: 0; top: 100%; margin-top: 6px; z-index: 30; max-width: 210px; background: #f6ecd8; border: 1px solid #c8b184; border-radius: 8px; padding: 6px 9px; font-size: 12px; line-height: 1.5; color: #5a4632; box-shadow: 0 4px 12px rgba(90,70,50,.18); }
+              .st-wh-001-bubble:before { content: ''; position: absolute; left: 12px; top: -6px; width: 10px; height: 10px; background: #f6ecd8; border-left: 1px solid #c8b184; border-top: 1px solid #c8b184; transform: rotate(45deg); }
+              .st-wh-001-bubble span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+
               .st-wh-world-val { flex: 1 1 auto; min-width: 0; word-break: break-word; color: var(--wh-text); }
               .st-wh-world-dot { margin: 0 6px; color: var(--wh-brown-mid); }
               .st-wh-world-state { color: var(--wh-text2); }
@@ -3145,7 +3508,7 @@
 
                   <div class="st-wh-pending" id="st-wh-pending" style="display:none;">
                     <span id="st-wh-pending-txt">—</span>
-                    <button type="button" id="st-wh-pending-send-now" title="立即单独发送给AI同步">立即同步给AI</button>
+                    <button type="button" id="st-wh-pending-send-now" title="让面板重新读一遍最近的正文">🔄 重读面板</button>
                     <button type="button" id="st-wh-pending-clear" style="background:var(--wh-text-sub);" title="清空待同步">✕</button>
                   </div>
 
@@ -3165,8 +3528,9 @@
                           <div class="st-wh-avatar-box" id="st-wh-home-avatar" title="点击更换头像">🧭</div>
                           <div class="st-wh-profile-name">
                             <div class="st-wh-name-line">
-                              <span id="st-wh-home-name">—</span>
+                              <span id="st-wh-home-name" title="点一下听 001 说话">—</span>
                               <span class="st-wh-mode-tag" id="st-wh-home-modetag" style="display:none;"></span>
+                              <div class="st-wh-001-bubble" id="st-wh-001-bubble" style="display:none;"><span id="st-wh-001-bubble-txt">—</span></div>
                             </div>
                             <div class="st-wh-title-line" id="st-wh-home-titles">暂无称号</div>
                           </div>
@@ -3301,7 +3665,7 @@
                         <div style="margin-top:5px;"><span id="st-wh-q-main-desc">开启副本后自动下发</span></div>
                       </div>
 
-                      <div class="st-wh-sec-label">📌 已接支线（<span id="st-wh-sub-count">0</span>/3，接取与放弃自动在后台静默挂载）</div>
+                      <div class="st-wh-sec-label">📌 已接支线（<span id="st-wh-sub-count">0</span>/3）</div>
                       <div id="st-wh-sub-list"></div>
 
                       <div class="st-wh-sec-label">📜 可接委托（<span id="st-wh-pool-count">0</span>/3）</div>
@@ -3385,8 +3749,15 @@
                           </div>
                         </div>
                       </details>
-                      <div class="st-wh-sec-label">👥 人物雷达</div>
-                      <div class="st-wh-npc-lock-tip" id="st-wh-npc-lock-tip" style="display:none;">🔒 雷达还没接通，眼下只能看到名字、身份和他在不在。想看他们此刻在哪、在做什么、是什么做派，去皮埃尔商城花 250 星币接一根。</div>
+                      <div class="st-wh-sec-label" style="display:flex;align-items:center;justify-content:space-between;">
+                        <span>👥 人物雷达</span>
+                        <span style="display:flex;gap:6px;">
+                          <button type="button" class="st-wh-mini-btn" id="st-wh-npc-view-map">🗺 地图</button>
+                          <button type="button" class="st-wh-mini-btn" id="st-wh-npc-view-list">☰ 列表</button>
+                        </span>
+                      </div>
+                      <div class="st-wh-npc-lock-tip" id="st-wh-npc-lock-tip" style="display:none;">🔒 雷达还没接通。人是谁、能不能攻略、好感多少，这些照样看得到；花 250 星币接上之后，才看得到他们此刻在哪、在做什么、是什么做派。</div>
+                      <div id="st-wh-npc-map" style="display:none;"></div>
                       <div id="st-wh-npc-list"></div>
                       <div class="st-wh-hint" style="text-align:left;padding:8px 2px;font-size:11px;color:var(--wh-text2);">这一页由副 API 读完正文记下来。人物到场、离场、态度变化，都会在下一轮自动更新。</div>
                     </div>
@@ -3715,7 +4086,12 @@
             p.sale = [];
             p.qseq = 0;
             p.npcList = [];
-            p.lore = {};
+            // 世界概述不清空：按世界名分档存着，回到哪个世界就显示哪个，
+            // 否则首页永远是「未建立」，玩家看不出自己现在人在哪。
+            try {
+              const _bk = appState.loreAt || {};
+              p.lore = _bk[opts.toWorld || '__home'] || {};
+            } catch (e) { p.lore = {}; }
             p.limitedItems = [];
             p.mainQuestProgress = '0';
             p.mainQuestReward = '0/100';
@@ -3802,6 +4178,37 @@
             try {
               const p = appState.player;
               warn('在副本中=' + (p.inst === true) + ' · 通关档案 ' + ((p.cleared || []).length) + ' 条 · 人物册 ' + ((p.npcList || []).length) + ' 人');
+            } catch (e) {}
+
+            // 面板数据到底有没有长出来：光看「同步成功」没用，得看它抽回了什么
+            try {
+              const p = appState.player;
+              const nm = (p.npcList || []).map(function (x) { return String((x && x.name) || ''); }).filter(Boolean);
+              if (nm.length) warn('人物册里是：' + nm.join('、'));
+              else bad('人物册是空的，正文里没抽出任何人物');
+              const _log = (appState.sync && Array.isArray(appState.sync.log)) ? appState.sync.log : [];
+              if (_log.length) {
+                const _last = _log[_log.length - 1];
+                const _tm = (function (ts) {
+                  try {
+                    const d = new Date(ts);
+                    const z = function (n) { return (n < 10 ? '0' : '') + n; };
+                    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
+                  } catch (e) { return '?'; }
+                })(_last.at);
+                warn('最近一次尝试：' + _tm + ' · 读到 ' + (_last.read || 0) + ' 段 · 送去 ' + (_last.took || 0) + ' 段 · ' + (_last.res || ''));
+                if (_last.head) warn('送去的内容开头：' + _last.head + '…');
+                const _bad = _log.filter(function (x) { return String(x.res || '').indexOf('失败') === 0; });
+                if (_bad.length >= 3) bad('连续 ' + _bad.length + ' 次失败，副 API 那边有问题，点开设置看看模型名对不对');
+              } else {
+                warn('还没试过同步 · 已记录正文指纹 ' + ((appState.sync && appState.sync.seen) || []).length + ' 条');
+              }
+              const lw = p.lore && p.lore.world ? String(p.lore.world).trim() : '';
+              if (lw) ok('世界概述已建立：' + lw.slice(0, 24));
+              else bad('世界概述还没建立（抽取器没回 lore，或回空了）');
+              const cc = getCharCardBrief();
+              if (cc) ok('角色卡读到了（' + cc.length + ' 字），抽取器有世界底子');
+              else bad('没读到角色卡，抽取器只能凭正文瞎猜世界，概述和人物都容易漏');
             } catch (e) {}
 
             out.innerHTML = rows.join('') +
@@ -4458,70 +4865,189 @@
 
             // 人物雷达
             const npcBox = hostDoc.getElementById('st-wh-npc-list');
+            const mapBox = hostDoc.getElementById('st-wh-npc-map');
+            const list = (npcBox || mapBox) ? (Array.isArray(p.npcList) ? p.npcList.slice() : []) : [];
+            const goneRe = /离场|离开|失联|死亡|已故|不在|失踪/;
+            const gpsOn = !!(appState.flags && appState.flags.gps);
             if (npcBox) {
-              const list = Array.isArray(p.npcList) ? p.npcList.slice() : [];
-              const goneRe = /离场|离开|失联|死亡|已故|不在|失踪/;
               if (!list.length) {
                 npcBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">册子还是空的。等这一程里出现第一个值得记住的人。</div>';
+                if (mapBox) mapBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">地图上还没有人。</div>';
               } else {
-                const gpsOn = !!(appState.flags && appState.flags.gps);
                 const lockTip = hostDoc.getElementById('st-wh-npc-lock-tip');
                 if (lockTip) lockTip.style.display = gpsOn ? 'none' : 'block';
-                const cardHtml = function (n) {
+
+                // 排序：伪主角永远第一，然后原主角、char、可攻略配角，最后看在场
+                const rankOf = function (n) {
+                  const t = String(n.tag || '');
+                  if (t.indexOf('伪') >= 0) return 0;
+                  if (t.indexOf('原主角') >= 0) return 1;
+                  if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) return 2;
+                  if (t.indexOf('可攻略') >= 0) return 3;
+                  return 4;
+                };
+                // 注意「不可攻略」里也含有「可攻略」三个字，必须先排除掉，否则小白花也会长出好感条
+                const isRomance = function (n) {
+                  const r = String(n.romance || '');
+                  return r.indexOf('不可攻略') < 0 && r.indexOf('可攻略') >= 0;
+                };
+                const affOf = function (n) {
+                  const shown = appState.affinityShown && appState.affinityShown[n.name];
+                  if (typeof shown === 'number') return shown;
+                  const v = parseInt(n.affinity, 10);
+                  return isNaN(v) ? 0 : Math.max(0, Math.min(100, v));
+                };
+                const affTier = function (v) {
+                  if (v >= 75) return '交心';
+                  if (v >= 50) return '靠近';
+                  if (v >= 25) return '相识';
+                  return '陌生';
+                };
+                const badges = function (n) {
+                  const t = String(n.tag || '');
+                  let h = '';
+                  if (t.indexOf('伪') >= 0) h += '<span class="st-wh-tagbadge fake">⚠ 伪气运之子</span>';
+                  else if (t.indexOf('原主角') >= 0) h += '<span class="st-wh-tagbadge orig">原主角</span>';
+                  else if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) h += '<span class="st-wh-tagbadge ch">搭档</span>';
+                  else if (t.indexOf('可攻略') >= 0) h += '<span class="st-wh-tagbadge side">可攻略配角</span>';
+                  if (isRomance(n)) h += '<span class="st-wh-tagbadge like">💗 可攻略</span>';
+                  return h;
+                };
+                const affHtml = function (n) {
+                  if (!isRomance(n)) return '';
+                  const v = affOf(n);
+                  return '<div class="st-wh-aff">' +
+                    '<div class="st-wh-aff-bar"><i style="width:' + v + '%;"></i></div>' +
+                    '<span class="st-wh-aff-num">' + v + '</span>' +
+                    '<span class="st-wh-aff-tier">' + affTier(v) + '</span></div>';
+                };
+                const sorted = list.slice().sort(function (a, b) {
+                  const d = rankOf(a) - rankOf(b);
+                  if (d !== 0) return d;
+                  return (goneRe.test(String(a.state || '')) ? 1 : 0) - (goneRe.test(String(b.state || '')) ? 1 : 0);
+                });
+                const cardHtml = function (n, i2) {
                   const st = String(n.state || '在场');
                   const gone = goneRe.test(st);
                   const dead = /死亡|已故|殒/.test(st);
                   const rel = String(n.attitude || n.relation || '');
-                  let relCls = 'rel-mid';
-                  let relWord = '中立';
+                  let relCls = 'rel-mid', relWord = '中立';
                   if (/敌|仇|恨|杀意|对立|算计|利用|提防你|想杀/.test(rel)) { relCls = 'rel-bad'; relWord = '敌对'; }
                   else if (/警惕|冷淡|怀疑|戒备|存疑|疏离|提防|观望|观察|试探|躲着/.test(rel)) { relCls = 'rel-warn'; relWord = '警惕'; }
                   else if (/亲近|友好|信任|信赖|亲密|仰慕|喜欢|爱慕|深厚|相依|托付|护着/.test(rel)) { relCls = 'rel-good'; relWord = '亲近'; }
-                  const axis = (gpsOn && (n.persona || n.want || n.attitude))
-                    ? '<div class="st-wh-npc-axis">' +
-                        (n.persona ? '<div class="st-wh-npc-arow"><b>脾性</b><span>' + esc(n.persona) + '</span></div>' : '') +
-                        (n.want ? '<div class="st-wh-npc-arow"><b>想要</b><span>' + esc(n.want) + '</span></div>' : '') +
-                        (n.attitude ? '<div class="st-wh-npc-arow"><b>对你</b><span>' + esc(n.attitude) + '</span></div>' : '') +
-                      '</div>'
-                    : '';
-                  const locLine = gpsOn
-                    ? ('<div class="st-wh-npc-loc">📍 ' + esc(n.location || '行踪不明') +
-                       ' <span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(gone ? '不在场·' + st : '在场') + '</span></div>')
-                    : ('<div class="st-wh-npc-loc">📍 ???' +
-                       ' <span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(st) + '</span>' +
-                       ' <span style="color:var(--wh-brown-mid);">· 方位与动向未解锁</span></div>');
-                  const noteLine = (gpsOn && n.note) ? '<div class="st-wh-npc-note">' + esc(n.note) + '</div>' : '';
-                  const planLine = (gpsOn && n.plan) ? '<div class="st-wh-npc-note">接下来：' + esc(n.plan) + '</div>' : '';
-                  const secretLine = (gpsOn && n.secret) ? '<div class="st-wh-npc-note" style="color:var(--wh-red-dark);border-left:2px solid var(--wh-pink);padding-left:6px;">你隐约察觉：' + esc(n.secret) + '</div>' : '';
+                  const t = String(n.tag || '');
+                  const isFake = t.indexOf('伪') >= 0;
                   const av = (appState.avatars && appState.avatars[n.name]) || '';
                   const avaInner = av
                     ? (/^https?:|^data:/.test(av) ? '<img src="' + esc(av) + '" alt="" />' : esc(av))
                     : esc(String(n.name || '?').slice(0, 1));
-                  return '<div class="st-wh-npc-card' + (gone ? ' gone' : '') + (gpsOn ? '' : ' locked') + '">' +
-                    '<button type="button" class="st-wh-npc-ava" data-ava="' + esc(n.name || '') + '" title="点一下换头像">' + avaInner + '</button>' +
-                    '<div class="st-wh-npc-main">' +
-                    '<div class="st-wh-npc-head">' +
-                    '<span class="st-wh-npc-name' + (dead ? ' dead' : '') + '">' + esc(n.name || '未知') + '</span>' +
-                    (gpsOn ? '<span class="st-wh-npc-rel ' + relCls + '">' + relWord + '</span>' : '') +
-                    '</div>' +
-                    '<div class="st-wh-npc-role">' + esc(n.role || '身份不明') + '</div>' +
-                    axis +
-                    '<div class="st-wh-npc-foot">' + locLine + noteLine + planLine + secretLine + '</div>' +
-                    '</div></div>';
+                  const deep = gpsOn
+                    ? ('<div class="st-wh-npc-axis">' +
+                        (n.persona ? '<div class="st-wh-npc-arow"><b>脾性</b><span>' + esc(n.persona) + '</span></div>' : '') +
+                        (n.want ? '<div class="st-wh-npc-arow"><b>想要</b><span>' + esc(n.want) + '</span></div>' : '') +
+                        (n.attitude ? '<div class="st-wh-npc-arow"><b>对你</b><span>' + esc(n.attitude) + '</span></div>' : '') +
+                        (n.plan ? '<div class="st-wh-npc-arow"><b>接下来</b><span>' + esc(n.plan) + '</span></div>' : '') +
+                        (n.secret ? '<div class="st-wh-npc-arow"><b>暗处</b><span>' + esc(n.secret) + '</span></div>' : '') +
+                      '</div>' +
+                      '<div class="st-wh-npc-foot">' +
+                        '<div class="st-wh-npc-loc">📍 ' + esc(n.location || '行踪不明') +
+                        ' <span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(gone ? '不在场·' + st : '在场') + '</span></div>' +
+                        (n.note ? '<div class="st-wh-npc-note">' + esc(n.note) + '</div>' : '') +
+                      '</div>')
+                    : ('<div class="st-wh-npc-foot"><div class="st-wh-npc-loc">📍 ??? ' +
+                        '<span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(st) + '</span>' +
+                        ' <span style="color:var(--wh-brown-mid);">· 方位与动向未解锁</span></div></div>');
+                  return '<details class="st-wh-npc-card2' + (isFake ? ' isfake' : '') + (isRomance(n) ? ' islike' : '') + (gone ? ' gone' : '') + '" id="st-wh-npc-' + i2 + '">' +
+                    '<summary>' +
+                      '<button type="button" class="st-wh-npc-ava" data-ava="' + esc(n.name || '') + '" title="点一下换头像">' + avaInner + '</button>' +
+                      '<div class="st-wh-npc-smain">' +
+                        '<div class="st-wh-npc-head">' +
+                          '<span class="st-wh-npc-name' + (dead ? ' dead' : '') + '">' + esc(n.name || '未知') + '</span>' +
+                          (gpsOn ? '<span class="st-wh-npc-rel ' + relCls + '">' + relWord + '</span>' : '') +
+                        '</div>' +
+                        '<div class="st-wh-npc-role">' + esc(n.role || '身份不明') +
+                          ' <span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(gone ? '不在场' : '在场') + '</span></div>' +
+                        '<div class="st-wh-npc-badges">' + badges(n) + '</div>' +
+                        affHtml(n) +
+                      '</div>' +
+                      '<span class="st-wh-npc-more">▾</span>' +
+                    '</summary>' +
+                    '<div class="st-wh-npc-body">' + deep + '</div>' +
+                  '</details>';
                 };
-                const sorted = list.slice().sort(function (a, b) {
-                  return (goneRe.test(String(a.state || '')) ? 1 : 0) - (goneRe.test(String(b.state || '')) ? 1 : 0);
-                });
                 npcBox.innerHTML = sorted.map(cardHtml).join('');
                 npcBox.querySelectorAll('[data-ava]').forEach(function (b) {
-                  b.onclick = function () { openAvatarPicker(b.getAttribute('data-ava')); };
+                  b.onclick = function (ev) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    openAvatarPicker(b.getAttribute('data-ava'));
+                  };
                 });
+
+                // ---- 场域小地图：按 lore.zones 分块，同场多人叠成 +N ----
+                if (mapBox) {
+                  const zones = (p.lore && Array.isArray(p.lore.zones)) ? p.lore.zones.slice() : [];
+                  if (!zones.length) {
+                    mapBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">这个世界还没画出地图。等副 API 记下第一版场域就有了，先看列表。</div>';
+                  } else {
+                    const byZone = {};
+                    zones.forEach(function (z) { byZone[z] = []; });
+                    const others = [];
+                    sorted.forEach(function (n) {
+                      const z = String(n.zone || '').trim();
+                      if (z && byZone[z]) byZone[z].push(n); else others.push(n);
+                    });
+                    const dot = function (n, idx) {
+                      const av = (appState.avatars && appState.avatars[n.name]) || '';
+                      const inner = av ? (/^https?:|^data:/.test(av) ? '<img src="' + esc(av) + '" alt="" />' : esc(av)) : esc(String(n.name || '?').slice(0, 1));
+                      const t = String(n.tag || '');
+                      const cls = (t.indexOf('伪') >= 0 ? ' isfake' : '') + (isRomance(n) ? ' islike' : '') + (goneRe.test(String(n.state || '')) ? ' gone' : '');
+                      return '<button type="button" class="st-wh-zdot' + cls + '" data-jump="' + idx + '" title="' + esc(n.name || '') + '">' + inner +
+                        '<span class="st-wh-zdot-name">' + esc(String(n.name || '').slice(0, 4)) + '</span></button>';
+                    };
+                    let h = '<div class="st-wh-zmap">';
+                    zones.forEach(function (z) {
+                      const arr = byZone[z];
+                      h += '<div class="st-wh-zone' + (arr.length ? ' has' : '') + '">' +
+                        '<div class="st-wh-zone-name">' + esc(z) + '</div>' +
+                        '<div class="st-wh-zone-dots">';
+                      if (!arr.length) h += '<span class="st-wh-zone-empty">—</span>';
+                      else {
+                        arr.slice(0, 3).forEach(function (n) {
+                          const realIdx = sorted.indexOf(n);
+                          h += dot(n, realIdx);
+                        });
+                        if (arr.length > 3) h += '<span class="st-wh-zone-more">+' + (arr.length - 3) + '</span>';
+                      }
+                      h += '</div></div>';
+                    });
+                    if (others.length) {
+                      h += '<div class="st-wh-zone has"><div class="st-wh-zone-name">不明</div><div class="st-wh-zone-dots">';
+                      others.slice(0, 3).forEach(function (n) { h += dot(n, sorted.indexOf(n)); });
+                      if (others.length > 3) h += '<span class="st-wh-zone-more">+' + (others.length - 3) + '</span>';
+                      h += '</div></div>';
+                    }
+                    h += '</div><div class="st-wh-hint" style="text-align:left;font-size:11px;">红圈是伪气运之子，金圈是可攻略。点一个人看他的卡片。</div>';
+                    mapBox.innerHTML = h;
+                    mapBox.querySelectorAll('[data-jump]').forEach(function (b) {
+                      b.onclick = function () {
+                        const idx = b.getAttribute('data-jump');
+                        setNpcView('list');
+                        setTimeout(function () {
+                          const el = hostDoc.getElementById('st-wh-npc-' + idx);
+                          if (el) { el.open = true; try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {} }
+                        }, 60);
+                      };
+                    });
+                  }
+                }
               }
               const cntEl = hostDoc.getElementById('st-wh-npc-count');
               if (cntEl) {
                 const onCnt = list.filter(function (n) { return !goneRe.test(String(n.state || '')); }).length;
                 cntEl.textContent = '同场 ' + onCnt + ' 人 · 共 ' + list.length + ' 人';
               }
+              try { applyNpcView(); } catch (e) {}
             }
 
             // 商城：支持“静默买进背包”与“当场买并触发AI演绎”
@@ -5566,8 +6092,22 @@
               if (appState._busy) return;
               refreshCommissions();
             };
+            const _hn = modal.querySelector('#st-wh-home-name');
+            if (_hn) _hn.onclick = function (ev) { ev.stopPropagation(); toggleSysBubble(); };
+            modal.addEventListener('click', function (ev) {
+              const b = modal.querySelector('#st-wh-001-bubble');
+              if (!b || b.style.display === 'none') return;
+              if (ev.target && ev.target.closest && (ev.target.closest('#st-wh-001-bubble') || ev.target.closest('#st-wh-home-name'))) return;
+              hideSysBubble();
+            }, true);
+            const _vm = modal.querySelector('#st-wh-npc-view-map');
+            if (_vm) _vm.onclick = function () { setNpcView('map'); };
+            const _vl = modal.querySelector('#st-wh-npc-view-list');
+            if (_vl) _vl.onclick = function () { setNpcView('list'); };
             modal.querySelector('#st-wh-pending-send-now').onclick = function () {
-              syncPending(true);
+              // 原来是「把变动发给 AI」，那等于替玩家发消息，已废弃。
+              // 现在这个按钮只做一件事：让面板重新读一遍最近几段正文，把数据补上。
+              try { autoSync({ manual: true }); } catch (e) {}
             };
             modal.querySelector('#st-wh-pending-clear').onclick = function () {
               appState.pending = [];
