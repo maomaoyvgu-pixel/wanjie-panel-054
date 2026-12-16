@@ -342,6 +342,8 @@
             if (!Array.isArray(appState.pending)) appState.pending = [];
             appState.pending.push({ tag: String(tag || ''), text: String(text) });
             if (appState.pending.length > 24) appState.pending = appState.pending.slice(-24);
+            // 挂上就走隐藏注入，玩家打下一个字的时候 AI 已经知道了，输入框不受任何影响
+            try { injectPendingPrompt(); } catch (e) {}
           }
 
           function pendText(x) {
@@ -388,7 +390,7 @@
             p.coins = String(have - cost);
             if (!appState.flags) appState.flags = {};
             appState.flags[item.unlock] = true;
-            addPending('[开通道具]\n[名称]: ' + item.name + '\n[花费]: ' + cost + ' 星币\n[余额]: ' + p.coins + ' 星币\n[效果]: 人脉雷达全栏接通');
+            addPending('[开通道具]\n[效果]: 人脉雷达全栏接通');
             saveState();
             renderAllViews();
             flashCoins();
@@ -457,13 +459,10 @@
               let msg = '';
               if (prize.type === 'coin') {
                 msg = prize.icon + ' 拆出 ' + prize.name + '！';
-                addPending('[拆开盲盒]\n[花费]: ' + BLIND_BOX_COST + ' 星币\n[开得]: ' + prize.name + '\n[去向]: 直接生效\n[余额]: ' + p.coins + ' 星币');
               } else if (converted) {
                 msg = '🎁 拆出' + prize.label + '，行囊满了没地方放，这次白拆';
-                addPending('[拆开盲盒]\n[花费]: ' + BLIND_BOX_COST + ' 星币\n[开得]: ' + prize.label + '\n[去向]: 行囊已满，没放进去\n[余额]: ' + p.coins + ' 星币');
               } else {
                 msg = '🎁 拆出' + prize.label + '，已放入行囊第 ' + (free[0] + 1) + ' 格';
-                addPending('[拆开盲盒]\n[花费]: ' + BLIND_BOX_COST + ' 星币\n[开得]: ' + prize.label + '\n[去向]: 行囊第 ' + (free[0] + 1) + ' 格\n[余额]: ' + p.coins + ' 星币');
               }
               showToast(msg);
               appState._boxBusy = false;
@@ -509,20 +508,17 @@
             } else {
               p.bag[slot] = name + 'x1';
             }
-            addPending('[购入道具]\n[名称]: ' + name + '\n[花费]: ' + cost + ' 星币\n[存放]: 行囊第 ' + (slot + 1) + ' 格\n[余额]: ' + p.coins + ' 星币');
             saveState();
             renderAllViews();
             flashCoins();
-            showToast('✅ 已静默购入：' + name + '（将在下次聊天时自动同步给AI）');
+            showToast('✅ 已静默购入：' + name + '（下次聊天时自动带上）');
           }
 
           // 触发关键道具或立即使用道具的AI当场演绎
           function triggerKeyPropAction(rawName, boughtCost, bagSlotIdx, watchOption) {
             const clean = String(rawName || '').replace(/x\d+$/i, '').trim();
             const p = appState.player;
-            const costPrefix = boughtCost > 0
-              ? '[花费]: ' + boughtCost + ' 星币\n'
-              : (bagSlotIdx >= 0 ? '[来源]: 行囊第 ' + (bagSlotIdx + 1) + ' 格\n' : '');
+            const costPrefix = bagSlotIdx >= 0 ? '[来源]: 行囊第 ' + (bagSlotIdx + 1) + ' 格\n' : '';
 
             if (/记忆唤醒怀表/.test(clean)) {
               if (!watchOption) {
@@ -532,13 +528,13 @@
               const modeDesc = watchOption === 'forever'
                 ? '选择【永久融合记忆】，令对方彻底唤醒并融合原主世界或过往副本的全部记忆'
                 : '选择【维持一晚记忆】，令对方在今夜浮现原主世界或过往副本的记忆';
-              const cmd = '[使用道具]\n[名称]: 记忆唤醒怀表\n' + costPrefix + modeDesc + '\n[余额]: ' + p.coins + ' 星币\n[要演]: 怀表生效、对方记忆松动与浮现的反应';
+              const cmd = '[使用道具]\n[名称]: 记忆唤醒怀表\n' + costPrefix + modeDesc + '\n[要演]: 怀表生效、对方记忆松动与浮现的反应';
               sendAndTriggerAI(cmd, true);
               return;
             }
 
             if (/跨界感官共鸣符/.test(clean)) {
-              const cmd = '[使用道具]\n[名称]: 跨界感官共鸣符\n' + costPrefix + '[效果]: 24 小时内，百米内可清晰感知彼此的心跳、疼痛与强烈情绪波动\n[余额]: ' + p.coins + ' 星币\n[要演]: 共鸣符激活后双方的感官连接反应';
+              const cmd = '[使用道具]\n[名称]: 跨界感官共鸣符\n' + costPrefix + '[效果]: 24 小时内，百米内可清晰感知彼此的心跳、疼痛与强烈情绪波动\n[要演]: 共鸣符激活后双方的感官连接反应';
               sendAndTriggerAI(cmd, true);
               return;
             }
@@ -636,7 +632,7 @@
             addPending('[使用道具]\n[名称]: ' + item + '\n[来源]: 行囊第 ' + (idx + 1) + ' 格\n[要演]: 这个道具用下去的效果与周围人的反应');
             saveState();
             renderAllViews();
-            showToast('✅ 已静默使用：' + item + '（将在下次聊天时自动同步给AI）');
+            showToast('✅ 已静默使用：' + item + '（下一轮自动带上）');
           }
 
           // 只取文本，不清空
@@ -645,6 +641,36 @@
             if (!list.length) return '';
             return '【面板同步】\n' + list.map(pendText).join('\n\n') +
               '\n（以上是面板变动清单，不是剧情内容：不要在正文里复述这些方括号行，也不要输出任何数据块，只把事写进故事里）';
+          }
+
+          // ============================================================
+          // 面板变动一律走「隐藏上下文注入」：不填输入框、不冒充玩家说话、不动聊天记录
+          // ============================================================
+          function injectPendingPrompt() {
+            const list = appState.pending || [];
+            if (!list.length) { uninjectPendingPrompt(); return false; }
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (!th || typeof th.injectPrompt !== 'function') return false;
+              th.injectPrompt({
+                id: 'wh-pending',
+                role: 'system',
+                position: 'in_chat',
+                depth: 2,
+                should_scan: false,
+                content: '【面板变动·后台事实】\n' + list.map(pendText).join('\n\n') +
+                  '\n这些是玩家在面板上已经做完的事，当成已经发生的事实吸收进剧情，按需自然带过；' +
+                  '不要求演的就当它已经过去了。不要复述方括号行，不要报星币数字，不要提到面板。'
+              });
+              return true;
+            } catch (e) { return false; }
+          }
+
+          function uninjectPendingPrompt() {
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (th && typeof th.uninjectPrompt === 'function') th.uninjectPrompt('wh-pending');
+            } catch (e) {}
           }
 
           function clearPending() {
@@ -660,11 +686,12 @@
               sendAndTriggerAI(buildPendingLine(), true, { noPending: true });
               return;
             }
-            // 只填不删：填进输入框才算交出去，填不进去就原样留着，别让用户一按 Esc 就永久丢
-            const line = buildPendingLine();
-            // 贴进输入框不算发出去。玩家可能删掉重打，这时清单还得留着；
-            // 真发出去了由回合钩子划掉（见 installRoundTick）。
-            fillChatInput(line, false);
+            // 静默挂载：不碰输入框，玩家该说什么还是自己说
+            if (injectPendingPrompt()) {
+              showToast('📥 已挂到下一轮，不占你的输入框');
+            } else {
+              showToast('⚠ 酒馆助手不可用，没法静默挂载；点「立即同步给AI」直接发一次');
+            }
           }
 
           function markBound() {
@@ -789,7 +816,11 @@
             try {
               const th = hostWin.TavernHelper || window.TavernHelper;
               if (th && typeof th.getChatMessages === 'function') {
-                const msgs = th.getChatMessages({ start: -30 });
+                let msgs = null;
+                try { msgs = th.getChatMessages('0-{{lastMessageId}}', { role: 'assistant' }); } catch (e) { msgs = null; }
+                if (!Array.isArray(msgs) || !msgs.length) {
+                  try { msgs = th.getChatMessages('0-{{lastMessageId}}'); } catch (e) { msgs = null; }
+                }
                 if (Array.isArray(msgs)) {
                   msgs.forEach(function (m) {
                     const t = m.message || m.mes || '';
@@ -1203,6 +1234,33 @@
 
           function chatSegments() {
             const out = [];
+            chatSegments._src = 'none';
+            // 通道一：酒馆助手。扩展跑在 iframe 里，ctx.chat 常常是空快照，但 TavernHelper 一直可用，
+            // 而且 message_id 天然单调递增，比数组下标更适合当同步游标。
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (th && typeof th.getChatMessages === 'function') {
+                let msgs = null;
+                try { msgs = th.getChatMessages('0-{{lastMessageId}}', { role: 'assistant' }); } catch (e) { msgs = null; }
+                if (!Array.isArray(msgs) || !msgs.length) {
+                  try { msgs = th.getChatMessages('0-{{lastMessageId}}'); } catch (e) { msgs = null; }
+                }
+                if (Array.isArray(msgs) && msgs.length) {
+                  msgs.forEach(function (m) {
+                    if (!m) return;
+                    if (m.role && String(m.role) !== 'assistant') return;
+                    if (m.is_user) return;
+                    const t = String(m.message || m.mes || '');
+                    if (!t.trim()) return;
+                    const idx = Number(m.message_id);
+                    if (isNaN(idx)) return;
+                    out.push({ idx: idx, text: t });
+                  });
+                  if (out.length) { chatSegments._src = 'TavernHelper'; return out; }
+                }
+              }
+            } catch (e) {}
+            // 通道二：酒馆原生 ctx.chat
             try {
               const ctx = getSTContext();
               if (ctx && Array.isArray(ctx.chat) && ctx.chat.length) {
@@ -1211,9 +1269,10 @@
                   const t = String(m.mes || '');
                   if (t.trim()) out.push({ idx: i, text: t });
                 });
-                return out;
+                if (out.length) { chatSegments._src = 'ctx.chat'; return out; }
               }
             } catch (e) {}
+            // 通道三：DOM 兜底
             try {
               let i = -1;
               hostDoc.querySelectorAll('#chat .mes').forEach(function (node) {
@@ -1224,6 +1283,7 @@
                 const txt = (node.querySelector('.mes_text') || node).textContent || '';
                 if (String(txt).trim()) out.push({ idx: i, text: String(txt) });
               });
+              if (out.length) chatSegments._src = 'DOM';
             } catch (e) {}
             return out;
           }
@@ -1863,7 +1923,6 @@
 
             let body = '[接取委托]\n[内容]: ' + sub.desc + '\n' +
               (item.diff ? '[档位]: ' + item.diff + '\n' : '') +
-              '[报酬]: ' + item.reward + ' 星币\n' +
               (sub.detail ? '[详情]: ' + sub.detail + '\n' : '') +
               '[要求]: 让这条支线正式进入剧情并持续推进';
             addPending(body, tag);
@@ -1871,7 +1930,7 @@
 
             saveState();
             renderAllViews();
-            showToast(big ? ('✅ 已接下：' + sub.desc + '，风浪已起，自己保重') : ('✅ 已静默接取：' + sub.desc + '（下次聊天时自动同步给AI）'));
+            showToast(big ? ('✅ 已接下：' + sub.desc + '，风浪已起，自己保重') : ('✅ 已静默接取：' + sub.desc + '（下一轮自动带上）'));
           }
 
           function dropCommission(idx) {
@@ -1910,32 +1969,13 @@
                     });
                     if (p.pool.length !== before) showToast('🕸 有委托在抽屉里放馊了，已经下架');
                   }
-                  // 面板变动清单真的随某条消息发出去了，才从队列里划掉
+                  // 面板变动走隐藏注入：AI 这一轮回完就说明它已经看到了，清空并摘下注入
                   try {
-                    const ctx = getSTContext();
-                    const arr = ctx && Array.isArray(ctx.chat) ? ctx.chat : null;
-                    if (arr && arr.length && appState.pending && appState.pending.length) {
-                      // MESSAGE_RECEIVED 时最后一条必然是 AI，所以要往前看：
-                      // 最近几条里有「玩家发的【面板同步】」而且它后面已经来了 AI 回话，才算真发出去了
-                      for (let _i = arr.length - 2; _i >= 0 && _i >= arr.length - 4; _i--) {
-                        const m = arr[_i];
-                        const mt = String((m && (m.mes || m.message)) || '');
-                        if (m && m.is_user && mt.indexOf('【面板同步】') >= 0) {
-                          // 只划掉这条消息里真的带出去的条目；发送之后新买的、新用的要留着
-                          const before = appState.pending.length;
-                          appState.pending = appState.pending.filter(function (x) {
-                            const t = String(pendText(x) || '').trim();
-                            if (!t) return false;
-                            const head = t.slice(0, 24);
-                            return mt.indexOf(head) < 0;
-                          });
-                          if (before !== appState.pending.length) {
-                            try { saveState(); } catch (e) {}
-                          }
-                          break;
-                        }
-                      }
+                    if (appState.pending && appState.pending.length) {
+                      appState.pending = [];
+                      try { saveState(); } catch (e) {}
                     }
+                    uninjectPendingPrompt();
                   } catch (e) {}
                   try { maybeSpecialMission(); } catch (e) {}
                   saveState();
@@ -2008,7 +2048,7 @@
             item.status = '已完成';
             item.stale = false;
             uninjectQuestRisk(item.tag || '');
-            addPending('[交付委托]\n[内容]: ' + item.desc + '\n[报酬]: ' + gain + ' 星币\n[余额]: ' + p.coins + ' 星币');
+            addPending('[交付委托]\n[内容]: ' + item.desc);
             saveState();
             renderAllViews();
             flashCoins();
@@ -2108,8 +2148,8 @@
             // 先只取不清：等确认这一条真的进了对话，再把面板变动划掉。发失败就原样留着。
             const backup = Array.isArray(appState.pending) ? appState.pending.slice() : [];
             const hasPending = backup.length > 0;
-            const pendingLine = (hasPending && !opts.noPending) ? buildPendingLine() : '';
-            const finalMsg = pendingLine ? (text + '\n' + pendingLine) : text;
+            // 面板变动不再拼进这条消息：它们走隐藏注入，不冒充玩家说话
+            const finalMsg = text;
             let chatLenBefore = 0;
             try { const _c = getSTContext(); chatLenBefore = (_c && Array.isArray(_c.chat)) ? _c.chat.length : 0; } catch (e) {}
             const settlePending = function () {
@@ -2197,48 +2237,27 @@
             fillChatInput(finalMsg, closeAfterSend);
           }
 
-          // 后台静默挂载拦截器：当玩家在聊天框正常打字发送时，自动将后台 pending 状态静默附带到消息末尾一并发给AI
-          function flushPendingToInput(notify) {
-            if (_isInternalSending) return false;
-            if (!appState.pending || !appState.pending.length) return false;
-            const textarea = hostDoc.querySelector('#send_textarea') || document.querySelector('#send_textarea');
-            if (!textarea) return false;
-            const pendingLine = buildPendingLine();
-            if (!pendingLine) return false;
-            const curVal = textarea.value ? String(textarea.value).replace(/\s+$/, '') : '';
-            // 已经在框里了，别贴第二遍（但也不划掉：玩家可能正删掉重打）
-            if (curVal && curVal.indexOf(pendingLine) >= 0) return false;
-            const nextVal = curVal ? (curVal + '\n\n' + pendingLine) : pendingLine;
-            let ok = false;
-            try {
-              const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-              if (setter) setter.call(textarea, nextVal); else textarea.value = nextVal;
-              textarea.dispatchEvent(new Event('input', { bubbles: true }));
-              textarea.dispatchEvent(new Event('change', { bubbles: true }));
-              ok = true;
-            } catch (e) {
-              try { textarea.value = nextVal; ok = true; } catch (e2) { ok = false; }
-            }
-            if (!ok) return false;
-            // 不在这儿清：贴进输入框不等于发出去，等真进对话了再由回合钩子划掉
-            if (notify) showToast('📥 面板变动已贴进输入框，直接发送即可');
-            return true;
-          }
+          // 旧的「往输入框贴面板变动」已废弃：所有面板变动改走 injectPrompt 隐藏注入，
+          // 玩家的输入框只装玩家自己写的话。
+          function flushPendingToInput() { return false; }
 
           function installSilentHook() {
+            const ensure = function () {
+              try {
+                if (appState.pending && appState.pending.length) injectPendingPrompt();
+              } catch (e) {}
+            };
             onDoc('mousedown', function (e) {
               const target = e.target && e.target.closest ? e.target.closest('#send_but') : null;
-              if (target) flushPendingToInput();
+              if (target) ensure();
             }, true);
             onDoc('touchstart', function (e) {
               const target = e.target && e.target.closest ? e.target.closest('#send_but') : null;
-              if (target) flushPendingToInput();
+              if (target) ensure();
             }, { capture: true, passive: true });
             onDoc('keydown', function (e) {
               if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-                if (e.target && e.target.id === 'send_textarea') {
-                  flushPendingToInput();
-                }
+                if (e.target && e.target.id === 'send_textarea') ensure();
               }
             }, true);
           }
@@ -3328,7 +3347,7 @@
                       </div>
 
                       <div class="st-wh-composer">
-                        <div><strong>🪄 行囊操作（混合模式）：</strong>普通物品可静默使用（下次聊天自动附带），关键道具或重要场合可点击立即触发AI当场演绎！</div>
+                        <div><strong>🪄 行囊操作（混合模式）：</strong>普通物品可静默使用（下一轮自动带上），关键道具或重要场合可点击立即触发AI当场演绎！</div>
                         <textarea class="st-wh-textarea" id="st-wh-bag-preview" rows="2"></textarea>
                         <div style="display:flex;flex-direction:column;gap:11px;margin-top:2px;">
                           <button type="button" class="st-wh-submit-btn" id="st-wh-bag-trigger-now">立即使用并触发AI当场演绎</button>
@@ -3745,15 +3764,29 @@
             } catch (e) {}
 
             try {
+              const all = chatSegments();
+              const s = ensureSyncState();
+              const src = chatSegments._src || 'none';
+              const lastIdx = all.length ? all[all.length - 1].idx : -1;
+              if (!all.length) {
+                bad('一条正文都没读到（来源 ' + src + '）——面板不会更新，问题就在这里');
+              } else {
+                warn('读到正文 ' + all.length + ' 条 · 来源 ' + src + ' · 游标停在第 ' + s.lastIdx + ' 楼 · 最后一条在第 ' + lastIdx + ' 楼');
+                if (Number(s.lastIdx) >= lastIdx) warn('游标已到末尾，所以判成“没有新正文”；你要是刚聊过新内容，说明游标被推错了');
+              }
+            } catch (e) {}
+
+            try {
               const got = collectNewSegments();
               if (!got.segs.length) ok('没有待同步的新正文');
               else warn('有 ' + got.segs.length + ' 段还没抽，下一轮会自动补');
             } catch (e) {}
 
             try {
-              const msgs = getMessages() || [];
-              const last = String(msgs[msgs.length - 1] || '');
-              if (/<wh_panel>|\[WH_PANEL\]|CHOICE\s*[|｜]|^\s*(STATE|MAIN|SUB|CAST|BAG|SYS|CLEAR|VIT|TIME|LORE|IDENT|DESIRE|SALE)\|/im.test(last)) {
+              const all2 = chatSegments();
+              const last = all2.length ? String(all2[all2.length - 1].text || '') : '';
+              if (!last) warn('读不到正文，正文是否干净判断不了');
+              else if (/<wh_panel>|\[WH_PANEL\]|CHOICE\s*[|｜]|^\s*(STATE|MAIN|SUB|CAST|BAG|SYS|CLEAR|VIT|TIME|LORE|IDENT|DESIRE|SALE)\|/im.test(last)) {
                 bad('最后一条回复里混进了数据块或选项行，去世界书里把禁止写死');
               } else ok('正文干净，没有数据块');
             } catch (e) {}
@@ -4000,7 +4033,7 @@
                 if (pendTxt) {
                   const lastOne = String(pendText(list[list.length - 1]) || '');
                   const action = (lastOne.match(/^\[([^\]]+)\]/) || [])[1] || lastOne.replace(/\s+/g, ' ').slice(0, 16);
-                  pendTxt.textContent = '📥 已挂载 ' + list.length + ' 项变动（下次聊天自动附带）· 最新：' + action;
+                  pendTxt.textContent = '📥 已挂载 ' + list.length + ' 项变动（下一轮自动带上，不占输入框）· 最新：' + action;
                 }
               } else {
                 pendBox.style.display = 'none';
@@ -4602,10 +4635,9 @@
                 btn.onclick = function () {
                   const nextPersona = btn.getAttribute('data-persona');
                   p.sys = Object.assign({}, p.sys || {}, { code: '001', persona: nextPersona });
-                  addPending('[切换001口吻]\n[性格]: ' + nextPersona);
                   saveState();
                   renderAllViews();
-                  showToast('🤖 001 已切换为「' + nextPersona + '」口吻（已静默挂载）');
+                  showToast('🤖 001 已切换为「' + nextPersona + '」口吻');
                 };
               });
             }
@@ -5078,9 +5110,9 @@
 
             const take = hostDoc.getElementById('st-wh-pd-take');
             if (take) take.onclick = function () {
-              fillChatInput('[接取悬赏] ' + post.title + '\n[详情]: ' + String(post.body || '').slice(0, 120) + '\n[要演]: 这是别的世界发来的情报悬赏，我要用自己的路子去打听、交换或找人脉，不是在本世界跑腿。先把它落成一条 SUB 支线。', false);
+              addPending('[接取悬赏] ' + post.title + '\n[详情]: ' + String(post.body || '').slice(0, 120) + '\n[要演]: 这是别的世界发来的情报悬赏，我要用自己的路子去打听、交换或找人脉，不是在本世界跑腿。先把它落成一条 SUB 支线。', 'take-' + post.id);
               closePostDetail();
-              showToast('已经填进输入框，改完直接发');
+              showToast('已接下，下一轮自动带上');
             };
 
             const retryBtn = hostDoc.getElementById('st-wh-pd-retry');
@@ -5088,9 +5120,11 @@
 
             const ans = hostDoc.getElementById('st-wh-pd-answer');
             if (ans) ans.onclick = function () {
-              fillChatInput('[论坛回应]\n[帖子]：' + post.title + '\n[原话]：' + String(post.body || '').slice(0, 80) + '\n[我要回]：', false);
+              const my = inp && inp.value ? String(inp.value).trim() : '';
+              if (!my) { showToast('先在下面的输入框里写下你要回的那句话'); if (inp) inp.focus(); return; }
+              addPending('[论坛回应]\n[帖子]：' + post.title + '\n[原话]：' + String(post.body || '').slice(0, 80) + '\n[我要回]：' + my.slice(0, 120), 'ans-' + post.id);
               closePostDetail();
-              showToast('已经填进输入框，改完直接发');
+              showToast('已挂上，下一轮自动带上');
             };
           }
 
@@ -5553,10 +5587,9 @@
             modal.querySelector('#st-wh-bag-save-slot').onclick = function () {
               const val = modal.querySelector('#st-wh-bag-edit-input').value.trim() || '空置格';
               appState.player.bag[selectedBagIndex] = val;
-              addPending('[整理行囊]\n[格位]: 第 ' + (selectedBagIndex + 1) + ' 格\n[内容]: ' + val);
               saveState();
               renderAllViews();
-              showToast('🎒 第' + (selectedBagIndex + 1) + '格已静默更新为：' + val);
+              showToast('🎒 第' + (selectedBagIndex + 1) + '格已更新为：' + val);
             };
             modal.querySelector('#st-wh-bag-send').onclick = function () {
               useBagItem(selectedBagIndex, false);
