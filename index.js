@@ -102,7 +102,7 @@
                 '空置格', '空置格', '空置格', '空置格'
               ],
               lore: null,
-              sys: { code: '001', persona: '毒舌', score: '', violation: '无' },
+              sys: { code: '001', persona: '毒舌' },
               cleared: [],
               npcList: [],
               inst: false,
@@ -213,10 +213,10 @@
           ];
 
           const SYSTEM_SHOP = [
-            { id: 's1', icon: '⏳', name: '记忆唤醒怀表', price: '500', keyProp: true, desc: '模式B或C下使用，令对方浮现原世界或其他副本的记忆，可选持续一晚或永久融合。', cmd: '花费500星币购买并对对方使用【记忆唤醒怀表】！' },
-            { id: 's2', icon: '💓', name: '跨界感官共鸣符', price: '400', keyProp: true, desc: '24小时内，双方在百米内可感知彼此的心跳、疼痛与强烈情绪波动。', cmd: '花费400星币购买并激活【跨界感官共鸣符】！' },
-            { id: 's3', icon: '🎁', name: '跨界补给盲盒', price: '120', box: true, desc: '付120星币拆一只。可能开出30～888星币，也可能开出体力胶囊。头奖888。', cmd: '' },
-            { id: 's4', icon: '📡', name: '人脉雷达', price: '250', unlock: 'gps', desc: '永久接通人脉雷达：解锁关系、状态、所在地、动向四栏。没接之前这几栏一直是「未解锁」。', cmd: '' }
+            { id: 's1', icon: '⏳', name: '记忆唤醒怀表', price: '500', keyProp: true, desc: '模式B或C下使用，令对方浮现原世界或其他副本的记忆，可选持续一晚或永久融合。' },
+            { id: 's2', icon: '💓', name: '跨界感官共鸣符', price: '400', keyProp: true, desc: '24小时内，双方在百米内可感知彼此的心跳、疼痛与强烈情绪波动。' },
+            { id: 's3', icon: '🎁', name: '跨界补给盲盒', price: '120', box: true, desc: '付120星币拆一只。可能开出30～888星币，也可能开出体力胶囊。头奖888。' },
+            { id: 's4', icon: '📡', name: '人脉雷达', price: '250', unlock: 'gps', desc: '永久接通人脉雷达：解锁关系、状态、所在地、动向四栏。没接之前这几栏一直是「未解锁」。' }
           ];
 
           // ============================================================
@@ -360,6 +360,26 @@
             return appState.pending.length !== before;
           }
 
+          // 限时商品还剩多久：只认「剩余两小时」「剩余 30 分钟」「剩余三天」这类能算出数的说法
+          function saleLeftMs(item) {
+            const t = String((item && item.expire) || '');
+            const m = t.match(/剩余?\s*(\d+)\s*(分钟|分|小时|时|天)/);
+            if (!m) return null;
+            const n = Number(m[1]);
+            if (!n) return null;
+            const unit = m[2];
+            let ms = n * 60000;
+            if (unit === '小时' || unit === '时') ms = n * 3600000;
+            if (unit === '天') ms = n * 86400000;
+            const born = Number((item && item.bornAt) || 0);
+            if (!born) return ms;
+            return born + ms - Date.now();
+          }
+          function saleExpired(item) {
+            const left = saleLeftMs(item);
+            return left !== null && left <= 0;
+          }
+
           function coinsNum(v) {
             const raw = (v !== undefined && v !== null) ? v : (appState.player && appState.player.coins);
             return Math.max(0, parseInt(String(raw || '0').replace(/[^0-9-]/g, ''), 10) || 0);
@@ -390,7 +410,7 @@
             p.coins = String(have - cost);
             if (!appState.flags) appState.flags = {};
             appState.flags[item.unlock] = true;
-            addPending('[开通道具]\n[效果]: 人脉雷达全栏接通');
+            // 买道具/解锁是面板本地记账，正文里没有戏可演，绝不进后台注入
             saveState();
             renderAllViews();
             flashCoins();
@@ -511,7 +531,7 @@
             saveState();
             renderAllViews();
             flashCoins();
-            showToast('✅ 已静默购入：' + name + '（下次聊天时自动带上）');
+            showToast('✅ 已放进行囊：' + name);
           }
 
           // 触发关键道具或立即使用道具的AI当场演绎
@@ -635,13 +655,6 @@
             showToast('✅ 已静默使用：' + item + '（下一轮自动带上）');
           }
 
-          // 只取文本，不清空
-          function buildPendingLine() {
-            const list = appState.pending || [];
-            if (!list.length) return '';
-            return '【面板同步】\n' + list.map(pendText).join('\n\n') +
-              '\n（以上是面板变动清单，不是剧情内容：不要在正文里复述这些方括号行，也不要输出任何数据块，只把事写进故事里）';
-          }
 
           // ============================================================
           // 面板变动一律走「隐藏上下文注入」：不填输入框、不冒充玩家说话、不动聊天记录
@@ -673,28 +686,7 @@
             } catch (e) {}
           }
 
-          function clearPending() {
-            appState.pending = [];
-            saveState();
-            renderAllViews();
-          }
 
-          function syncPending(immediateSend) {
-            const list = appState.pending || [];
-            if (!list.length) { showToast('没有待同步的变动'); return; }
-            if (immediateSend) {
-              // 面板自己的动作永远不进聊天。这里只保留一次隐藏注入，绝不拼成消息发出去。
-              injectPendingPrompt();
-              showToast('已挂上，下一轮自动带上');
-              return;
-            }
-            // 静默挂载：不碰输入框，玩家该说什么还是自己说
-            if (injectPendingPrompt()) {
-              showToast('📥 已挂到下一轮，不占你的输入框');
-            } else {
-              showToast('⚠ 酒馆助手没响应，这条变动暂时挂不上；刷新一下酒馆再试');
-            }
-          }
 
           // 001 吐槽气泡：点名字才出来，不占正文、不打扰剧情
           const SYS_LINES = {
@@ -960,16 +952,6 @@
             return list;
           }
 
-          function lastPanelBlock(text) {
-            if (!text) return '';
-            let start = text.lastIndexOf('<wh_panel>');
-            if (start < 0) start = text.lastIndexOf('[WH_PANEL]');
-            if (start < 0) return '';
-            let end = text.indexOf('</wh_panel>', start);
-            if (end < 0) end = text.indexOf('[/WH_PANEL]', start);
-            if (end < 0) return text.slice(start);
-            return text.slice(start, end);
-          }
 
           // 支线状态统一成四档，模型写出别的词也归到这里，免得交付按钮认不得
           function normSubStatus(s) {
@@ -981,190 +963,7 @@
             return '进行中';
           }
 
-          function parsePanelBlock(block) {
-            const data = { bag: null, subs: [], pool: [], sale: [], cleared: [], npcList: [] };
-            const lines = block.replace(/<\/*wh_panel>/g, '').replace(/\[\/*WH_PANEL\]/g, '').split('\n');
-            lines.forEach(function (raw) {
-              const line = raw.trim();
-              if (!line) return;
-              const parts = line.split('|');
-              const head = (parts[0] || '').trim().toUpperCase();
-              const val = parts.slice(1).map(function (s) { return (s || '').trim(); });
-              if (head === 'STATUS' || head === 'STATE') {
-                data.status = val[0]; data.world = val[1]; data.mode = val[2];
-                data.relation = val[3]; data.coins = val[4]; data.scene = val[5];
-              } else if (head === 'TIME') {
-                data.date = val[0];
-              } else if (head === 'VIT' || head === 'HP') {
-                data.hp = val[0]; data.sp = val[1]; data.cond = val[2];
-              } else if (head === 'IDENTITY' || head === 'IDENT') {
-                data.userMask = val[0]; data.charMask = val[1]; data.npcs = val[2];
-              } else if (head === 'DESIRE') {
-                data.desire = val[0];
-              } else if (head === 'MAIN_QUEST' || head === 'MAIN') {
-                // 原主世界待机中不该有主线：AI 硬编的主线在这里被挡掉
-                const _idle = /原主世界|待机/.test(String(data.status || '')) || /原主世界|待机/.test(String(data.world || ''));
-                if (_idle) {
-                  data.mainQuestTitle = '未开启';
-                  data.mainQuestDesc = '尚未载入副本世界';
-                  data.mainQuestProgress = '0';
-                  data.mainQuestReward = '0/100';
-                } else {
-                  data.mainQuestTitle = val[0] || '未开启';
-                  data.mainQuestDesc = val[2] || '';
-                  const _m = String(val[1] == null ? '' : val[1]).match(/-?\d+/);
-                  const _num = _m ? parseInt(_m[0], 10) : NaN;
-                  data.mainQuestProgress = isNaN(_num) ? '0' : String(Math.max(0, Math.min(100, _num)));
-                  data.mainQuestReward = data.mainQuestProgress + '/100';
-                }
-              } else if (head === 'SUB_QUEST_1' || head === 'SUB_QUEST_2') {
-                if (val[0] && val[0] !== '暂无支线委托' && val[1] !== '待刷新') {
-                  data.subs.push({ desc: val[0], status: val[1] || '进行中', reward: val[2] });
-                }
-              } else if (head === 'SUB') {
-                data.subsTouched = true;
-                if (val[0] && val[0] !== '无') data.subs.push({ desc: val[0], status: normSubStatus(val[1]), reward: val[2], due: val[3] || '' });
-              } else if (head === 'POOL') {
-                if (val[0] && val[0] !== '无') data.pool.push({ title: val[0], diff: val[1] || '寻常', reward: val[2], expire: val[3] || '本幕内有效' });
-              } else if (head === 'LIMIT' || head === 'SALE') {
-                if (val[0] && val[0] !== '无') data.sale.push({ name: val[0], price: val[1] || '', expire: val[2] || '', desc: val[3] || '' });
-              } else if (head === 'LORE') {
-                data.lore = { world: val[0] || '', fault: val[1] || '', end: val[2] || '' };
-              } else if (head === 'BAG') {
-                data.bag = val.slice(0, 12);
-                while (data.bag.length < 12) data.bag.push('空置格');
-              } else if (head === 'SYS') {
-                data.sys = { code: val[0] || '001', persona: val[1] || '毒舌', score: val[2] || '', violation: val[3] || '无' };
-              } else if (head === 'CAST' || head === 'NPC') {
-                if (val[0] && val[0] !== '无') {
-                  data.npcList.push({
-                    name: val[0],
-                    role: val[1] || '',
-                    state: val[2] || '在场',
-                    location: val[3] || '',
-                    note: val[4] || '',
-                    persona: val[5] || '',
-                    want: val[6] || '',
-                    attitude: val[7] || '',
-                    plan: val[8] || '',
-                    secret: val[9] || ''
-                  });
-                }
-              } else if (head === 'CLEAR') {
-                if (val[0] && val[0] !== '无') data.cleared.push({ world: val[0], rank: val[1] || '', note: val[2] || '', title: val[3] || '' });
-              }
-            });
-            return data;
-          }
 
-          function applyParsed(data) {
-            if (!data) return false;
-            const p = appState.player;
-            ['status', 'world', 'mode', 'relation', 'coins', 'scene', 'npcs',
-              'userMask', 'charMask', 'mainQuestTitle', 'mainQuestDesc', 'mainQuestReward', 'desire',
-              'hp', 'sp', 'cond', 'date'
-            ].forEach(function (k) {
-              if (data[k] !== undefined && data[k] !== '') p[k] = data[k];
-            });
-            // —— 气运进度：0~100，单轮最多动 ±3，AI 想跳档也跳不上去 ——
-            if (data.mainQuestProgress !== undefined && data.mainQuestProgress !== '') {
-              const _prevP = parseInt(p.mainQuestProgress, 10);
-              let _nextP = parseInt(data.mainQuestProgress, 10);
-              if (!isNaN(_nextP)) {
-                if (!isNaN(_prevP)) {
-                  if (_nextP - _prevP > 3) _nextP = _prevP + 3;
-                  if (_prevP - _nextP > 3) _nextP = _prevP - 3;
-                }
-                p.mainQuestProgress = String(Math.max(0, Math.min(100, _nextP)));
-                p.mainQuestReward = p.mainQuestProgress + '/100';
-              }
-            }
-            // —— 副本状态位：进/出/换副本都在这里翻转，注入与人物册跟着它走 ——
-            const _st = String(p.status || '').trim();
-            const _wd = String(p.world || '').trim();
-            const _prevWorld = String(p._lastWorld || '');
-            const _prevInst = p.inst === true;
-            const _backHome = /待机|主世界|结算完毕|已脱离/.test(_st) || !_wd || _wd === '暂未进入副本' || _wd === '原世界';
-            p.inst = !_backHome;
-            const _sameWorld = !_prevWorld || !_wd || _prevWorld === _wd ||
-              _prevWorld.slice(0, 6) === _wd.slice(0, 6);
-            if (p.inst && !_sameWorld) {
-              // 换副本：上个副本的支线、委托、限时货、人物册与世界概述都不能带过来
-              (Array.isArray(p.subs) ? p.subs : []).forEach(function (s) { if (s && s.tag) uninjectQuestRisk(s.tag); });
-              p.subs = [];
-              p.pool = [];
-              p.sale = [];
-              p.qseq = 0;
-              p.npcList = [];
-              p.lore = {};
-            }
-            p._lastWorld = _wd;
-            if (!p.inst && (_prevInst || _prevWorld)) {
-              // 结算回主世界：把上个副本的注入收回去，人物册与世界概述一并清空
-              (Array.isArray(p.subs) ? p.subs : []).forEach(function (s) { if (s && s.tag) uninjectQuestRisk(s.tag); });
-              if (Array.isArray(p.limitedItems) && p.limitedItems.length && Array.isArray(p.bag)) {
-                p.bag = p.bag.map(function (it) {
-                  const clean = String(it || '').replace(/x\d+$/i, '').trim();
-                  return p.limitedItems.indexOf(clean) >= 0 ? '空置格' : it;
-                });
-                p.limitedItems = [];
-              }
-              p.lore = {};
-              p.npcList = [];
-              p.subs = [];
-              p._lastWorld = '';
-            }
-            if (Array.isArray(data.subs) && data.subs.length) {
-              const oldList = Array.isArray(p.subs) ? p.subs : [];
-              const merged = data.subs.map(function (ns) {
-                const hit = oldList.filter(function (o) { return o && o.desc === ns.desc; })[0];
-                return hit ? Object.assign({}, hit, { status: ns.status || hit.status, due: ns.due || hit.due || '', stale: false }) : ns;
-              });
-              // 本轮没提到的旧支线：只标「本轮未更新」，不判死。真过期由模型按到期在 SUB 里改状态
-              oldList.forEach(function (o) {
-                if (!o || merged.some(function (m) { return m.desc === o.desc; })) return;
-                merged.push(Object.assign({}, o, { stale: true }));
-              });
-              p.subs = merged.slice(0, 6);
-            } else if (data.subsTouched) {
-              // 模型写了 SUB 行但填「无」：同样不判死，只标没更新，防止模型漏写就把玩家的支线做废
-              const oldList = Array.isArray(p.subs) ? p.subs : [];
-              p.subs = oldList.map(function (o) {
-                return o ? Object.assign({}, o, { stale: true }) : o;
-              });
-            }
-            // 委托池由脚本独占维护：模型输出里即使带了 POOL 行也不采纳，免得冲掉风险值与轮次
-            if (Array.isArray(data.sale)) p.sale = data.sale;
-            if (Array.isArray(data.bag) && data.bag.length === 12) p.bag = data.bag;
-            if (data.lore && data.lore.world && !(appState.flags && appState.flags.loreLocked)) p.lore = data.lore;
-            if (data.sys && data.sys.persona) p.sys = data.sys;
-            if (data.cleared && data.cleared.length) mergeCleared(data.cleared);
-            if (Array.isArray(data.npcList) && data.npcList.length) {
-              const oldN = Array.isArray(p.npcList) ? p.npcList : [];
-              const byName = {};
-              const order = [];
-              oldN.forEach(function (o) {
-                if (!o || !o.name) return;
-                byName[o.name] = o;
-                order.push(o.name);
-              });
-              data.npcList.forEach(function (n) {
-                if (!n || !n.name) return;
-                if (!byName[n.name]) order.push(n.name);
-                byName[n.name] = Object.assign({}, byName[n.name] || {}, n);
-              });
-              const list = order.map(function (k) { return byName[k]; }).filter(Boolean);
-              // 本轮没被提到的人，不删，只标一下，让他不至于凭空消失
-              const mentioned = {};
-              data.npcList.forEach(function (n) { if (n && n.name) mentioned[n.name] = 1; });
-              list.forEach(function (n) { n.stale = !mentioned[n.name]; });
-              // 不按状态词过滤：模型如果写了别的词，人也不能凭空消失，交给渲染端判在场/不在场
-              p.npcList = list.filter(function (n) { return n && n.name; }).slice(0, 8);
-            }
-            saveState();
-            syncLoreInjection();
-            return true;
-          }
 
           function mergeCleared(list) {
             if (!list || !list.length) return false;
@@ -1195,23 +994,6 @@
           }
 
           let _clearedScanned = 0;
-          function collectCleared(msgs) {
-            const out = [];
-            const re = /^[ \t]*CLEAR[ \t]*\|(.*)$/gim;
-            if (msgs.length < _clearedScanned) _clearedScanned = 0;
-            for (let i = _clearedScanned; i < msgs.length; i++) {
-              const text = String(msgs[i] || '');
-              if (text.indexOf('CLEAR') < 0) continue;
-              let m;
-              re.lastIndex = 0;
-              while ((m = re.exec(text)) !== null) {
-                const parts = m[1].split('|').map(function (s) { return (s || '').trim(); });
-                if (parts[0]) out.push({ world: parts[0], rank: parts[1], note: parts[2], title: parts[3] });
-              }
-            }
-            _clearedScanned = msgs.length;
-            return out;
-          }
 
           // v0.5.0：正文里不再有数据块，这条「从正文抠面板」的老路径整体停用。
           // 存档本身就是真相（chatMetadata + localStorage），不需要再从聊天里重算；
@@ -1315,8 +1097,8 @@
             '"sale":[{"name":"限时商品","price":"价格","expire":"剩余上架时间","desc":"效果"}],' +
             '"bag":["12个格子，空位写空置格"],' +
             '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字","zones":["这个世界的 6~8 个场域名，两个到五个字的词，如书房、庭院、商会、码头、城外"]},' +
-            '"npcList":[{"name":"姓名","tag":"伪主角/原主角/{{char}}/可攻略配角/重要配角，只能填这五个之一","romance":"可攻略/不可攻略","affinity":"好感 0~100 的整数；只有 romance 填「可攻略」才填，其余留空","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
-            '"sys":{"persona":"当前性格","score":"本轮评分 0~100","violation":"本轮违规，没有写无","sysLine":"001 看到这一轮最想吐槽的一句话，30字内，可以阴阳，可以空"},' +
+            '"npcList":[{"name":"姓名","tag":"伪主角/原主角/{{char}}/重要配角，只能填这四个之一","romance":"可攻略/不可攻略","affinity":"好感 0~100 的整数；只有 romance 填「可攻略」才填，其余留空","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
+            '"sys":{"persona":"当前性格","sysLine":"001 看到这一轮最想吐槽的一句话，30字内，可以阴阳，可以空"},' +
             '"cleared":[{"world":"结算的副本名","rank":"S/A/B/C","note":"一句话结局","title":"称号"}],' +
             '"choices":[{"act":"此刻能做的具体事，不超过12字","dir":"一句方向，不超过16字"}]' +
           '};'
@@ -1422,51 +1204,36 @@
           // 正文指纹：只认内容，不认楼层。
           // 楼层号会被摘要插件收走、被删楼、被重排，靠它判断「这段抽过没有」迟早失效；
           // 只要这段字还在桌面上，指纹就认得出是同一段。
-          // 亲属与长辈不是不能互动，是不能被当成恋爱对象。
-          // 但「谁的亲属」很关键：男主的叔叔是重要配角，{{user}} 的亲爹才是伦理红线。
-          // 所以这里不能只查词，得查这句话指向的是谁。
-          function isKinPerson(n) {
-            if (!n) return false;
-            const nm = String(n.name || '').trim();
-            const um = String((appState.player && appState.player.userMask) || '').trim();
-            const umOk = um && um.length >= 2 && !/[（(]/.test(um);
-            // 「沈父」这种名字：姓跟马甲姓对上，才认
-            if (/^.?.?[父母]$/.test(nm) && nm.length <= 3) {
-              if (!umOk || nm.indexOf(um.slice(0, 1)) === 0) return true;
-            }
-            const role = [n.role, n.note, n.relation].map(function (x) { return String(x || ''); }).join(' ');
-            // 「沈知微父亲」——名字直接指的是 {{user}} 的马甲
-            if (umOk) {
-              const near = new RegExp(um + '\\s*的?\\s*(父亲|母亲|爸爸|妈妈|老爹|祖父|祖母|外公|外婆|兄长|长姐|姐姐|妹妹|弟弟|叔叔|伯伯|舅舅|姑姑|姨)');
-              if (near.test(role)) return true;
-            }
-            // 泛称：正文直说「你父亲」「原主的父亲」
-            if (/(你|原主|玩家)\s*的?\s*(父亲|母亲|爸爸|妈妈|老爹|祖父|祖母|外公|外婆)/.test(role)) return true;
-            return false;
-          }
 
-          // 人物落地前的最后一道闸：模型给的身份可以宽松，但「能不能攻略」必须守住。
-          // 长辈、亲属、纯生意伙伴一律不可攻略；tag 也一并摘掉，雷达不展示他们。
+          // 人物落地前的最后一道闸：tag 归一化，并按 tag 定档
           function sanitizeNpc(n) {
             if (!n || !n.name) return n;
             const out = Object.assign({}, n);
             out.name = String(out.name).trim().slice(0, 20);
-            if (isKinPerson(out)) {
+            delete out.bonds;   // 老存档里残留的牵绊字段，清掉
+            // 不再按亲属/辈分拦截：册子收谁只看 tag，不看关系
+            // tag 归一化：老存档的「可攻略配角」并进「重要配角」；「搭档」之类别名归到 {{char}}
+            let t = String(out.tag || '').trim();
+            if (t.indexOf('可攻略配角') >= 0) t = '重要配角';
+            else if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) t = '{{char}}';
+            else if (t.indexOf('伪') >= 0) t = '伪主角';
+            else if (t.indexOf('原主角') >= 0) t = '原主角';
+            else if (t.indexOf('重要配角') >= 0) t = '重要配角';
+            else t = '';
+            if (!t) { out.romance = '不可攻略'; out.affinity = ''; out.tag = ''; return out; }
+            out.tag = t;
+
+            // 可攻略只看分量，不看态度、不看性别：能追的只有四档里的后三档
+            if (t === '伪主角') {
               out.romance = '不可攻略';
-              out.affinity = '';
-              out.tag = '';
-              out.kin = true;
+              out.affinity = '';        // 他是要被压下去的人，不是攻略对象，不给好感
+            } else {
+              out.romance = '可攻略';   // 原主角 / {{char}} / 重要配角：一律可追
+              let v = parseInt(out.affinity, 10);
+              if (isNaN(v)) v = 0;
+              out.affinity = String(Math.max(0, Math.min(100, v)));
               return out;
             }
-            const r = String(out.romance || '');
-            const romanceOn = r.indexOf('不可攻略') < 0 && r.indexOf('可攻略') >= 0;
-            if (!romanceOn) { out.affinity = ''; return out; }
-            // 可攻略但没有任何 tag 支撑（不是伪主角/原主角/char/可攻略配角）——不认这条感情线
-            const t = String(out.tag || '');
-            if (!t) { out.romance = '不可攻略'; out.affinity = ''; out.tag = ''; return out; }
-            let v = parseInt(out.affinity, 10);
-            if (isNaN(v)) v = 0;
-            out.affinity = String(Math.max(0, Math.min(100, v)));
             return out;
           }
 
@@ -1800,7 +1567,6 @@
               'npcList 只写在场或有变化的人，最多 8 个，没提到的人不要删、不要补。' +
               'npcList 里只填正文能支撑的东西：plan 是他眼下要去做的事，secret 是正文里露出苗头、还没被挑破的事；推不出来就留空，不许编幕后真相。' +
               'coinDelta 只写这几段正文里明确发生的收支（买东西、领报酬），不许拿余额反推、没写就填 0。' +
-              'sys.score 是这几段里玩家做法的评分（0~100，基准 60），sys.violation 没有写无。' +
               'cleared 只在副本正式结算时填，其余时候给空数组。结构：' + PANEL_JSON_SCHEMA;
 
             let sysFull = sys +
@@ -1809,9 +1575,9 @@
               'lore.zones 是这个世界的场域清单，开场那轮给 6~8 个短名（书房、庭院、商会、码头、城外这种），之后没变就原样照抄。' +
               'npcList 的判据是「这个人对剧情有分量」：角色卡里写明的主角、反派、核心配角只要在这一段里露过面，必须收进来，不许因为正文只提了一句就漏掉；' +
               '只是背景板、露一面就没戏的过场人物，不要为了凑数收进来。' +
-              'tag 只有五个值：伪主角（气运之子，主线压的就是他，只提了名字也要收）、原主角（原男主原女主）、{{char}}（跟随穿越的那位）、可攻略配角（有感情线可看、伦理上也说得通的人）、重要配角（有戏、撑得起剧情，但不该有感情线的人，比如长辈、反派、男主的兄弟团）。' +
+              'tag 只有四个值：伪主角（气运之子，主线压的就是他，只提了名字也要收）、原主角（原男主原女主）、{{char}}（跟随穿越的那位）、重要配角（有独立戏份、撑得起剧情、原作里本来就有位置的人）。' +
               '收人先看有没有戏：戏份少但设定上分量极重的也算（比如人尽皆知却始终没正面出场的那位），只是背景板、露一面就走的过场人物不算。' +
-              'romance 分三步判，顺序不能反。第一步有没有看点：正文里得真出现过他对 {{user}} 的在意、试探、暧昧、拉扯，或角色卡明确给了感情线空间；一点迹象都没有，一律「不可攻略」，不许拿「他位高权重」「他对我很关照」当理由。第二步过伦理：{{user}} 在这个世界的亲属、长辈、血缘或名分上的人（父母、叔伯、姑姨、舅、爷奶、兄姐弟妹），以及有监护关系的，一律「不可攻略」，且不填 tag、不进册子。第三步才轮到谁占上风：前两步都过了，才看这段关系里谁掌权、谁掌资源、谁做决策，占上风的一方填「可攻略」，被动的一方填「不可攻略」。' +
+              'romance 分三档：可攻略＝原主角、{{char}}、重要且有魅力的配角（原世界男二、反派等）；不可攻略但可以交好＝玩家可以撩、可以招惹、可以发展关系，只是系统不给他设攻略线、不算进度；不可攻略且不可交好＝伪主角。所有有可攻略标签的角色权重是相同的。' +
               'affinity 是好感 0~100，只对「可攻略」的人给。第一次照面最多给到 10；涨一分都要有正文里指得出来的具体举动，没实质进展就原样照抄上一次，绝不许因为聊了几句、给个好脸就跳到 50 以上。' +
               'zone 填他此刻所在的场域，必须从 lore.zones 里挑一个，挑不到就按最接近的填。' +
               'sys.sysLine 是 001 看到这一轮最想吐槽的一句话，30 字内，可以阴阳、可以刻薄，不许是夸奖，不许解释剧情，凑不出就留空。' +
@@ -1851,6 +1617,10 @@
               s.fails = 0;
               s.failFrom = -1;
               s.lastOkAt = Date.now();
+              // 同步成功说明 AI 已经写过新正文、后台事实被读过了：清掉注入，免得下一轮重演
+              try {
+                if (appState.pending && appState.pending.length) { appState.pending = []; uninjectPendingPrompt(); }
+              } catch (e) {}
               saveState();
               renderAllViews();
               if (opts.manual) showToast('✨ 面板已同步');
@@ -1951,13 +1721,18 @@
                 : (Array.isArray(o.mainQuestDeltas) ? o.mainQuestDeltas : null);
               if (dl && dl.length) {
                 const n = Math.min(dl.length, (segs && segs.length) || dl.length);
+                // 逐段限幅 ±3，再按整轮合计限幅 ±3：不管这一轮抽了几段，本轮最多动 3
+                let sum = 0;
                 for (let i = 0; i < n; i++) {
                   let v = parseInt(dl[i], 10);
                   if (isNaN(v)) v = 0;
                   if (v > 3) v = 3;
                   if (v < -3) v = -3;
-                  cur = Math.max(0, Math.min(100, cur + v));
+                  sum += v;
                 }
+                if (sum > 3) sum = 3;
+                if (sum < -3) sum = -3;
+                cur = Math.max(0, Math.min(100, cur + sum));
               } else if (o.mainQuestProgress !== undefined && String(o.mainQuestProgress).trim() !== '') {
                 const m2 = String(o.mainQuestProgress).match(/-?\d+/);
                 let nx = m2 ? parseInt(m2[0], 10) : NaN;
@@ -2040,7 +1815,15 @@
               // ⑥ 限时货：本地优先。等待回包期间买掉的货，不能被旧列表重新上架
               const saleMovedLocally = snap && JSON.stringify(p.sale || []) !== String(snap.sale);
               if (!saleMovedLocally && Array.isArray(o.sale) && o.sale.length) {
-                p.sale = o.sale.filter(function (x) { return x && x.name; });
+                const _oldSale = {};
+                (Array.isArray(p.sale) ? p.sale : []).forEach(function (x) { if (x && x.name) _oldSale[x.name] = x; });
+                p.sale = o.sale.filter(function (x) { return x && x.name; }).map(function (x) {
+                  const prev = _oldSale[x.name];
+                  return Object.assign({}, x, {
+                    // 同名的货沿用第一次上架的时间，否则每次同步都把倒计时重置
+                    bornAt: (prev && prev.bornAt) || Date.now()
+                  });
+                });
               }
 
               // ⑦ 世界档案（锁定后不再被覆盖）
@@ -2066,19 +1849,31 @@
                 oldN.forEach(function (n) {
                   if (!n || !n.name) return;
                   const clean = sanitizeNpc(n);
-                  if (!clean || !clean.name || clean.kin) return;   // 老数据里的长辈一并清掉，别占位
+                  if (!clean || !clean.name) return;
                   byName[clean.name] = clean; order.push(clean.name);
                 });
                 const mentioned = {};
                 o.npcList.forEach(function (n) {
                   if (!n || !n.name) return;
                   const clean = sanitizeNpc(n);
-                  if (!clean || !clean.name) return;
-                  // 伦理上过不了的人（亲属、长辈）连册子都不进，不留占位
-                  if (clean.kin) return;
+                  if (!clean || !clean.name || !String(clean.tag || '').trim()) return;
                   mentioned[clean.name] = 1;
                   if (!byName[clean.name]) order.push(clean.name);
-                  byName[clean.name] = Object.assign({}, byName[clean.name] || {}, clean);
+                  // 空值不覆盖旧值：这一轮没抽到的字段沿用上一次，绝不因为漏抽就把标签、身份、牵绊冲没
+                  const _prev = byName[clean.name] || {};
+                  const _merged = Object.assign({}, _prev);
+                  Object.keys(clean).forEach(function (k) {
+                    const v = clean[k];
+                    if (v === undefined || v === null) return;
+                    if (typeof v === 'string' && v.trim() === '' && String(_prev[k] || '').trim() !== '') return;
+                    _merged[k] = v;
+                  });
+                  // 好感只认历史最高：跌了不退，涨回去不重发
+                  ['affinity'].forEach(function (k) {
+                    const a = parseInt(_prev[k], 10), b = parseInt(clean[k], 10);
+                    if (!isNaN(a) && !isNaN(b) && a > b) _merged[k] = String(a);
+                  });
+                  byName[clean.name] = _merged;
                 });
                 // 本轮出现的先占位，老的没人提就往后排，满 8 个时先淘汰长期不出现的
                 const freshList = order.filter(function (k) { return mentioned[k]; }).map(function (k) { return byName[k]; });
@@ -2114,12 +1909,11 @@
                 }
               }
 
-              // ⑨ 001 的性格与评分
+              // ⑨ 001 的性格与一句吐槽
               if (o.sys && typeof o.sys === 'object') {
-                p.sys = Object.assign({ code: '001', persona: '毒舌', score: '', violation: '无' }, p.sys || {});
+                p.sys = Object.assign({ code: '001', persona: '毒舌' }, p.sys || {});
                 if (o.sys.persona) p.sys.persona = String(o.sys.persona).trim();
-                if (o.sys.score !== undefined && o.sys.score !== null) p.sys.score = String(o.sys.score).trim();
-                if (o.sys.violation !== undefined && o.sys.violation !== null) p.sys.violation = String(o.sys.violation).trim();
+                delete p.sys.score; delete p.sys.violation;
                 if (o.sys.sysLine !== undefined && o.sys.sysLine !== null) {
                   const _sl = String(o.sys.sysLine).trim().slice(0, 120);
                   if (_sl) { p.sys.sysLine = _sl; appState.sysLineAt = Date.now(); }
@@ -2215,46 +2009,6 @@
             autoSync({ manual: true });
           }
 
-          function applyPanelJSON(o) {
-            const p = appState.player;
-            if (!o || typeof o !== 'object') return;
-            ['status', 'world', 'mode', 'relation', 'coins', 'scene', 'npcs',
-              'userMask', 'charMask', 'mainQuestTitle', 'mainQuestDesc', 'mainQuestReward'
-            ].forEach(function (k) {
-              if (o[k] !== undefined && o[k] !== null && String(o[k]).trim() !== '') p[k] = String(o[k]).trim();
-            });
-            // —— 副 API 这条路也要守 ±3，否则它会一次把进度写满 ——
-            if (o.mainQuestProgress !== undefined && o.mainQuestProgress !== null && String(o.mainQuestProgress).trim() !== '') {
-              const _m2 = String(o.mainQuestProgress).match(/-?\d+/);
-              const _pv = parseInt(p.mainQuestProgress, 10);
-              let _nx = _m2 ? parseInt(_m2[0], 10) : NaN;
-              if (!isNaN(_nx)) {
-                if (!isNaN(_pv)) {
-                  if (_nx - _pv > 3) _nx = _pv + 3;
-                  if (_pv - _nx > 3) _nx = _pv - 3;
-                }
-                p.mainQuestProgress = String(Math.max(0, Math.min(100, _nx)));
-                p.mainQuestReward = p.mainQuestProgress + '/100';
-              }
-            }
-            if (Array.isArray(o.subs)) {
-              const _old = Array.isArray(p.subs) ? p.subs : [];
-              p.subs = o.subs.filter(function (x) { return x && x.desc; }).slice(0, 6).map(function (x) {
-                const hit = _old.filter(function (y) { return y && y.desc === x.desc; })[0];
-                const st2 = normSubStatus(x.status || (hit && hit.status) || '进行中');
-                if (hit) return Object.assign({}, hit, { status: st2, reward: x.reward || hit.reward, due: x.due || hit.due || '' });
-                return { desc: x.desc, status: st2, reward: x.reward || '', due: x.due || '' };
-              });
-            }
-            if (Array.isArray(o.sale)) p.sale = o.sale.filter(function (x) { return x && x.name; });
-            if (Array.isArray(o.bag) && o.bag.length) {
-              const bag = o.bag.slice(0, 12).map(function (x) { return x || '空置格'; });
-              while (bag.length < 12) bag.push('空置格');
-              p.bag = bag;
-            }
-            if (o.sys && o.sys.persona) p.sys = Object.assign({}, p.sys || {}, { code: o.sys.code || '001', persona: o.sys.persona });
-            syncLoreInjection();
-          }
 
           function refreshCommissions() {
             const cfg = getActiveApi();
@@ -2274,9 +2028,9 @@
             const ctx = buildContextText(8);
             const sys = '你是快穿世界的委托生成器。根据当前副本题材、玩家身份与最近剧情，生成 3 条玩家现在就能去做的支线委托，三条各占一个档位，顺序固定为：顺手、狗血、风浪越大鱼越大。\n' +
               '【三档性格】\n' +
-              '1) 顺手：中规中矩的正常差事——跑腿、递话、找东西、送货、参加比赛、做出某个成果、开通某条通道。风险低，30~90 星币。中规中矩是它的职责，不是缺点。\n' +
-              '2) 狗血：专门折腾人和人的关系，必须有乐子。荒诞、莫名其妙、好笑、让人替当事人捂脸，代价是脸不是命，100~220 星币。严禁写成正经危机、苦情戏、生死抉择，严禁黑帮追杀、绑架勒索这类外部凶险。\n' +
-              '3) 风浪越大鱼越大：玩家接之前看不到内容，所以它必须极端——要么荒诞到离谱，要么难到要命，绝不能中规中矩。报酬显著最高，260~520 星币。\n' +
+              '1) 顺手：中规中矩的正常差事——跑腿、递话、打听、找东西、送货、参加比赛、做出某个成果、开通某条通道。风险低，60~100 星币。\n' +
+              '2) 狗血：专门折腾人和人的关系，100~150 星币。严禁写成正经危机、苦情戏或生死抉择，也不许安排黑帮追杀、绑架勒索这类外部凶险。\n' +
+              '3) 风浪越大鱼越大：玩家接之前看不到内容，所以它必须极端——要么荒诞到离谱，要么难到要命，绝不能中规中矩。150~200 星币。\n' +
               '【硬性要求】\n' +
               'A. 必须属于当前世界的题材体系，禁止跨题材；\n' +
               'B. 必须接得上最近发生的事，落到具体的人、地点、物件上；\n' +
@@ -2361,15 +2115,33 @@
               if (Array.isArray(lore.zones) && lore.zones.length) {
                 txt += '场域：' + lore.zones.join('、') + '\n';
               }
-              people.slice(0, 8).forEach(function (n) {
-                const bits = [n.tag, n.role, n.state, n.location].filter(Boolean).join('｜');
-                txt += '人物 ' + (n.name || '') + '：' + bits + (n.note ? '｜' + n.note : '') +
+              // 位次定级：{{char}} 的剧情权重绝对禁止高于原主角
+              txt += '\n【人物位次】所有有可攻略标签的角色权重是相同的。{{char}} 的剧情权重绝对禁止高于原主角，一轮里谁有戏谁占场，不自动给 {{char}} 留位置，禁止默认 {{char}} 一定出场。伪主角是被压的那个人，不是攻略对象，也不跟他发展关系。\n';
+              txt += '【出场】默认缺席，不默认在场。一个人出不出现，只看三件事：他这会儿有没有自己的事要办（一件具体的事，不是「他在场」）、这件事跟本轮正在发生的事有没有直接关系、他知不知道这边出了事。一条不满足就不写他。不给比例、不给轮次，允许连续很多轮没有某个人，也允许某一轮突然挤满人。\n';
+              const _line = function (n) {
+                const tg = String(n.tag || '');
+                const _r = String(n.romance || '');
+                const lv = (tg.indexOf('伪') >= 0)
+                  ? '主线要压的人'
+                  : (_r.indexOf('不可攻略') >= 0 ? '不可攻略，可交好' : '可攻略，与在场诸位同权');
+                const bits = [tg, lv, n.role, n.state, n.location].filter(Boolean).join('｜');
+                return '人物 ' + (n.name || '') + '：' + bits + (n.note ? '｜' + n.note : '') +
                   (n.persona ? '｜脾性 ' + n.persona : '') +
                   (n.want ? '｜想要 ' + n.want : '') +
                   (n.attitude ? '｜对你 ' + n.attitude : '') +
                   (n.plan ? '｜接下来 ' + n.plan : '') +
-                  (n.secret ? '｜暗处 ' + n.secret : '') + '\n';
+                  (n.secret ? '｜暗处 ' + n.secret : '');
+              };
+              const _top = [], _fake = [], _side = [];
+              people.slice(0, 8).forEach(function (n) {
+                const tg = String(n.tag || '');
+                if (tg.indexOf('伪') >= 0) _fake.push(n);
+                else if (tg.indexOf('原主角') >= 0 || tg.indexOf('char') >= 0 || tg.indexOf('搭档') >= 0) _top.push(n);
+                else _side.push(n);
               });
+              if (_top.length) txt += '\n【主线人物·可攻略，彼此同权】\n' + _top.map(_line).join('\n') + '\n';
+              if (_fake.length) txt += '\n【伪主角·主线要压的人，不可攻略也不可交好】\n' + _fake.map(_line).join('\n') + '\n';
+              if (_side.length) txt += '\n【配角·可攻略或可交好，与主线人物同权】\n' + _side.map(_line).join('\n') + '\n';
               txt += '这些人的脾性、目标与立场已经定下，各自在推进自己的事，不因 {{user}} 出现而改变，也不会因为被看穿就变蠢。';
               txt += '「接下来」是他自己的日程，按它推进，不必等玩家登门；「暗处」只能靠细节暗示，不许说破，也不许让他自己讲出来。';
               th.injectPrompt({
@@ -2391,8 +2163,27 @@
             } catch (e) {}
           }
           // 注入的唯一开关：在副本里才注入，回主世界立刻收回，别把上个副本的设定带回家
+          // 001 的口吻是玩家在面板上选的，主模型看不到面板，必须单独告诉它一句
+          function injectPersona() {
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (!th || typeof th.injectPrompt !== 'function') return false;
+              const persona = String((appState.player.sys && appState.player.sys.persona) || '毒舌');
+              th.injectPrompt({
+                id: 'wh-persona',
+                role: 'system',
+                position: 'in_chat',
+                depth: 1,
+                should_scan: false,
+                content: '001 当前口吻：「' + persona + '」。系统说话照这个口吻，其余一切照旧。'
+              });
+              return true;
+            } catch (e) { return false; }
+          }
+
           function syncLoreInjection() {
             const p = appState.player;
+            try { injectPersona(); } catch (e) {}
             if (p.inst === true) { injectLore(); return; }
             uninjectLore();
           }
@@ -2436,14 +2227,13 @@
 
             let body = '[接取委托]\n[内容]: ' + sub.desc + '\n' +
               (item.diff ? '[档位]: ' + item.diff + '\n' : '') +
-              (sub.detail ? '[详情]: ' + sub.detail + '\n' : '') +
-              '[要求]: 让这条支线正式进入剧情并持续推进';
+              (sub.detail ? '[详情]: ' + sub.detail + '\n' : '').replace(/\n$/, '');
             addPending(body, tag);
             if (risk) injectQuestRisk(tag, risk);
 
             saveState();
             renderAllViews();
-            showToast(big ? ('✅ 已接下：' + sub.desc + '，风浪已起，自己保重') : ('✅ 已静默接取：' + sub.desc + '（下一轮自动带上）'));
+            showToast(big ? ('✅ 已接下：' + sub.desc + '，风浪已起，自己保重') : ('✅ 已接下：' + sub.desc));
           }
 
           function dropCommission(idx) {
@@ -2458,7 +2248,7 @@
               showToast('🗑 已取消，还没发出去的同步也一并撤回了');
             } else {
               addPending('[放弃委托]\n[内容]: ' + item.desc + '\n[后续]: 这条线就此作罢，不必再推进', 'drop-' + (tag || item.desc));
-              showToast('已静默放弃：' + item.desc);
+              showToast('已放弃：' + item.desc);
             }
             saveState();
             renderAllViews();
@@ -2569,7 +2359,7 @@
           }
 
           // ============================================================
-          // 5. 通用 UI 工具与直发/静默挂载引擎
+          // 5. 通用 UI 工具与后台事实注入引擎
           // ============================================================
           function showToast(msg) {
             let toast = hostDoc.getElementById('st-wh-pixel-toast');
@@ -2750,9 +2540,6 @@
             fillChatInput(finalMsg, closeAfterSend);
           }
 
-          // 旧的「往输入框贴面板变动」已废弃：所有面板变动改走 injectPrompt 隐藏注入，
-          // 玩家的输入框只装玩家自己写的话。
-          function flushPendingToInput() { return false; }
 
           function installSilentHook() {
             const ensure = function () {
@@ -3083,8 +2870,8 @@
               .st-wh-av-layer { position: fixed; inset: 0; z-index: 2147483660; background: rgba(35,18,4,.5); display: flex; align-items: center; justify-content: center; padding: 16px; }
               .st-wh-av-pop { width: 100%; max-width: 330px; background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 6px; padding: 11px; box-shadow: 0 8px 26px rgba(0,0,0,.35); }
               .st-wh-av-title { font-size: 12px; color: var(--wh-ink); font-weight: bold; margin-bottom: 8px; }
-              .st-wh-av-grid { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; max-height: 150px; overflow-y: auto; }
-              .st-wh-av-emoji { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--wh-surface); border: 1px solid var(--wh-chip-bd); border-radius: 4px; cursor: pointer; padding: 0; font-family: inherit; }
+              .st-wh-av-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+              .st-wh-av-emoji { width: 100%; height: 40px; display: flex; align-items: center; justify-content: center; font-size: 20px; background: var(--wh-surface); border: 1px solid var(--wh-chip-bd); border-radius: 4px; cursor: pointer; padding: 0; font-family: inherit; }
               .st-wh-av-emoji:active { background: var(--wh-chip-bg); }
               .st-wh-av-row { display: flex; gap: 6px; margin-top: 6px; }
               .st-wh-av-row .st-wh-input { flex: 1 1 auto; min-width: 0; }
@@ -3908,10 +3695,10 @@
                         <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
                       </div>
 
-                      <div class="st-wh-sec-label">🛒 常驻道具（可静默购入行囊，也可当场激活触发剧情）</div>
+                      <div class="st-wh-sec-label">🛒 常驻道具（买进行囊，或当场激活触发剧情）</div>
                       <div class="st-wh-grid" id="st-wh-shop-system"></div>
 
-                      <div class="st-wh-sec-label">⌛ 限时售卖（上架有时限，点击即静默购入行囊）</div>
+                      <div class="st-wh-sec-label">⌛ 限时售卖（上架有时限，点击买进行囊）</div>
                       <div id="st-wh-shop-sale"></div>
                     </div>
 
@@ -3934,11 +3721,11 @@
                       </div>
 
                       <div class="st-wh-composer">
-                        <div><strong>🪄 行囊操作（混合模式）：</strong>普通物品可静默使用（下一轮自动带上），关键道具或重要场合可点击立即触发AI当场演绎！</div>
+                        <div><strong>🪄 行囊操作（混合模式）：</strong>普通物品可下一轮演，关键道具或重要场合可点击立即触发AI当场演绎！</div>
                         <textarea class="st-wh-textarea" id="st-wh-bag-preview" rows="2"></textarea>
                         <div style="display:flex;flex-direction:column;gap:11px;margin-top:2px;">
                           <button type="button" class="st-wh-submit-btn" id="st-wh-bag-trigger-now">立即使用并触发AI当场演绎</button>
-                          <button type="button" class="st-wh-back-btn" id="st-wh-bag-send" style="padding:6px 10px;font-size:12px;">静默消耗（挂载至下次聊天）</button>
+                          <button type="button" class="st-wh-back-btn" id="st-wh-bag-send" style="padding:6px 10px;font-size:12px;">下一轮演（挂载至下次聊天）</button>
                         </div>
                       </div>
                     </div>
@@ -3982,7 +3769,6 @@
                       <div class="st-wh-npc-lock-tip" id="st-wh-npc-lock-tip" style="display:none;">🔒 雷达未接通。他是谁、是不是主线要压的人、能不能攻略、好感到哪了——这些不花钱也看得到。花 250 星币接上之后，才看得到他此刻在哪、在做什么、是什么做派、心里打什么算盘。</div>
                       <div id="st-wh-npc-map" style="display:none;"></div>
                       <div id="st-wh-npc-list"></div>
-                      <div class="st-wh-hint" style="text-align:left;padding:8px 2px;font-size:11px;color:var(--wh-text2);">这一页由副 API 读完正文记下来。人物到场、离场、态度变化，都会在下一轮自动更新。</div>
                     </div>
 
                     <div class="st-wh-pane" id="st-wh-pane-system">
@@ -4540,11 +4326,6 @@
             return null;
           }
 
-          function dateOrdinal(o) {
-            if (!o) return null;
-            if (o.y !== null && o.y !== undefined) return o.y * 372 + o.mo * 31 + o.d;
-            return o.mo * 31 + o.d;
-          }
 
           function subClock(sub) {
             const dueText = String((sub && sub.due) || '');
@@ -4582,8 +4363,8 @@
           // ============================================================
           // 通用头像选择：任何头像点一下都能换（emoji / 链接 / 上传）
           // ============================================================
-          const AVATAR_EMOJIS = ['🧭', '🌾', '👑', '🦊', '🐱', '🐈‍⬛', '🦋', '🌹', '🗡️', '🔮', '⚗️', '🕯️', '🎭', '🏮', '🌙', '❄️',
-            '🩺', '📻', '🍶', '⚔️', '🧟', '🔍', '🎲', '📜', '🕰️', '💀', '🐍', '🦅', '🌊', '🕷️', '🌒', '🎯'];
+          // 九个，三乘三排一排正好。别再加，加多了选择器就变垃圾场
+          const AVATAR_EMOJIS = ['🧭', '👑', '🦊', '🐱', '🦋', '🌹', '🔮', '🎭', '🌙'];
 
           function avatarOf(name) {
             const m = (appState.avatars && appState.avatars[String(name || '')]) || '';
@@ -5126,10 +4907,10 @@
             // 人物雷达
             const npcBox = hostDoc.getElementById('st-wh-npc-list');
             const mapBox = hostDoc.getElementById('st-wh-npc-map');
-            // 渲染前再洗一遍：老存档里已经收进来的长辈、乱标可攻略的人，不用等下一轮就该消失。
+            // 渲染前再归一化一遍 tag：老存档的旧档位名不用等下一轮就该对上。
             const list = (npcBox || mapBox)
               ? (Array.isArray(p.npcList) ? p.npcList.map(sanitizeNpc).filter(function (n) {
-                  return n && n.name && !n.kin && String(n.tag || '').trim();
+                  return n && n.name && String(n.tag || '').trim();
                 }) : [])
               : [];
             const goneRe = /离场|离开|失联|死亡|已故|不在|失踪/;
@@ -5142,14 +4923,13 @@
                 const lockTip = hostDoc.getElementById('st-wh-npc-lock-tip');
                 if (lockTip) lockTip.style.display = gpsOn ? 'none' : 'block';
 
-                // 排序：伪主角永远第一，然后原主角、char、可攻略配角，最后看在场
+                // 排序：伪主角永远第一，然后原主角、char、重要配角，最后看在场
                 const rankOf = function (n) {
                   const t = String(n.tag || '');
                   if (t.indexOf('伪') >= 0) return 0;
                   if (t.indexOf('原主角') >= 0) return 1;
                   if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) return 2;
-                  if (t.indexOf('可攻略') >= 0) return 3;
-                  return 4;
+                  return 3;
                 };
                 // 注意「不可攻略」里也含有「可攻略」三个字，必须先排除掉，否则小白花也会长出好感条
                 const isRomance = function (n) {
@@ -5174,8 +4954,7 @@
                   if (t.indexOf('伪') >= 0) h += '<span class="st-wh-tagbadge fake">⚠ 伪气运之子</span>';
                   else if (t.indexOf('原主角') >= 0) h += '<span class="st-wh-tagbadge orig">原主角</span>';
                   else if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) h += '<span class="st-wh-tagbadge ch">搭档</span>';
-                  else if (t.indexOf('可攻略配角') >= 0) h += '<span class="st-wh-tagbadge side">可攻略配角</span>';
-                  else if (t.indexOf('重要配角') >= 0) h += '<span class="st-wh-tagbadge side" style="opacity:.68;">重要配角</span>';
+                  else if (t.indexOf('重要配角') >= 0 || t.indexOf('可攻略配角') >= 0) h += '<span class="st-wh-tagbadge side" style="opacity:.68;">重要配角</span>';
                   if (isRomance(n)) h += '<span class="st-wh-tagbadge like">💗 可攻略</span>';
                   return h;
                 };
@@ -5327,7 +5106,7 @@
                     ? (owned
                       ? '<button type="button" class="st-wh-mini-btn gray" disabled>已开通</button>'
                       : '<button type="button" class="st-wh-mini-btn amber" data-unlock="' + si + '">付 ' + item.price + ' 星币开通</button>')
-                    : ('<button type="button" class="st-wh-mini-btn" data-buy-bag="' + si + '">买进行囊（静默）</button>' +
+                    : ('<button type="button" class="st-wh-mini-btn" data-buy-bag="' + si + '">买进行囊</button>' +
                       '<button type="button" class="st-wh-mini-btn amber" data-buy-now="' + si + '">购买并立即触发</button>'));
                 return '<div class="st-wh-item-btn" style="cursor:default;">' +
                   '<strong>' + item.icon + ' ' + esc(item.name) + '（' + item.price + '星币）</strong>' +
@@ -5359,18 +5138,27 @@
             if (saleBox) {
               saleBox.innerHTML = p.sale.length
                 ? '<div class="st-wh-grid">' + p.sale.map(function (x, i) {
-                  return '<button type="button" class="st-wh-item-btn" data-sale="' + i + '">' +
+                  const gone = saleExpired(x);
+                  return '<button type="button" class="st-wh-item-btn" data-sale="' + i + '"' + (gone ? ' style="opacity:.5;"' : '') + '>' +
                     '<strong>⌛ ' + esc(x.name) + '（' + esc(x.price || '?') + '星币）</strong>' +
                     '<span class="tag">' + esc(x.desc || '') + '</span>' +
-                    '<span class="tag">剩余上架：' + esc(x.expire || '不限') + '</span>' +
-                    '<span class="tag buy-hint">点击静默买进行囊</span></button>';
+                    '<span class="tag">' + (gone ? '已下架' : '剩余上架：' + esc(x.expire || '不限')) + '</span>' +
+                    '<span class="tag buy-hint">' + (gone ? '过期了' : '点击买进行囊') + '</span></button>';
                 }).join('') + '</div><div class="st-wh-hint" style="margin-top:6px;">限时商品只有上架时间限制，买到手就是你的，不会过期。</div>'
                 : '<div class="st-wh-card" style="color:var(--wh-text2);">当前没有限时上架的商品。刷新面板或推进剧情后可能会出现。</div>';
               saleBox.querySelectorAll('[data-sale]').forEach(function (btn) {
                 btn.onclick = function () {
                   const si = Number(btn.getAttribute('data-sale'));
                   const it = p.sale[si];
-                  if (it) buyLocal(it.name, it.price, si, false);
+                  if (!it) return;
+                  if (saleExpired(it)) {
+                    p.sale.splice(si, 1);
+                    saveState();
+                    renderAllViews();
+                    showToast('⌛ 这件已经下架了，来晚了');
+                    return;
+                  }
+                  buyLocal(it.name, it.price, si, false);
                 };
               });
             }
@@ -5427,6 +5215,7 @@
                 btn.onclick = function () {
                   const nextPersona = btn.getAttribute('data-persona');
                   p.sys = Object.assign({}, p.sys || {}, { code: '001', persona: nextPersona });
+                  try { injectPersona(); } catch (e) {}
                   saveState();
                   renderAllViews();
                   showToast('🤖 001 已切换为「' + nextPersona + '」口吻');
@@ -6187,57 +5976,7 @@
             // 头像
             const avatarBox = modal.querySelector('#st-wh-home-avatar');
             const picker = modal.querySelector('#st-wh-avatar-picker');
-            const EMOJIS = ['🧭', '🌾', '👑', '🦊', '🐱', '🐈‍⬛', '🦋', '🌹', '🗡️', '🔮', '⚗️', '🕯️', '🎭', '🏮', '🌙', '❄️'];
 
-            function renderAvatarPicker() {
-              picker.innerHTML = EMOJIS.map(function (e) {
-                return '<button type="button" class="emoji-btn" data-emoji="' + e + '">' + e + '</button>';
-              }).join('') +
-                '<input type="text" class="st-wh-input" id="st-wh-avatar-url" style="flex:1;min-width:140px;" placeholder="图片链接 https://…" />' +
-                '<button type="button" class="st-wh-mini-btn" id="st-wh-avatar-apply" style="background:var(--wh-brown-mid);border-color:var(--wh-ink);">应用链接</button>' +
-                '<label class="st-wh-mini-btn" style="background:var(--wh-text);border-color:var(--wh-ink);display:inline-flex;align-items:center;">上传图片<input type="file" id="st-wh-avatar-file" accept="image/*" style="display:none;" /></label>';
-
-              picker.querySelectorAll('[data-emoji]').forEach(function (b) {
-                b.onclick = function () {
-                  appState.player.avatar = b.getAttribute('data-emoji');
-                  saveState();
-                  renderAllViews();
-                  picker.style.display = 'none';
-                };
-              });
-              picker.querySelector('#st-wh-avatar-apply').onclick = function () {
-                const url = picker.querySelector('#st-wh-avatar-url').value.trim();
-                if (!/^https?:\/\//i.test(url)) { showToast('⚠️ 请填 http(s) 开头的图片链接'); return; }
-                appState.player.avatar = url;
-                saveState();
-                renderAllViews();
-                showToast('✅ 头像已更换');
-              };
-              picker.querySelector('#st-wh-avatar-file').onchange = function (e) {
-                const file = e.target.files && e.target.files[0];
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = function () {
-                  const img = new Image();
-                  img.onload = function () {
-                    const size = 96;
-                    const canvas = hostDoc.createElement('canvas');
-                    canvas.width = size; canvas.height = size;
-                    const ctx = canvas.getContext('2d');
-                    const s = Math.min(img.width, img.height);
-                    ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
-                    appState.player.avatar = canvas.toDataURL('image/jpeg', 0.85);
-                    saveState();
-                    renderAllViews();
-                    picker.style.display = 'none';
-                    showToast('✅ 头像已上传');
-                  };
-                  img.onerror = function () { showToast('⚠️ 图片读取失败'); };
-                  img.src = reader.result;
-                };
-                reader.readAsDataURL(file);
-              };
-            }
 
             if (avatarBox) {
               const av = appState.player.avatar || '';
@@ -6753,6 +6492,8 @@
           installSilentHook();
           installRoundTick();
           installAutoSync();
+          // 重开酒馆后注入会丢，把 001 的口吻和副本设定重新挂上
+          setTimeout(function () { try { syncLoreInjection(); } catch (e) {} }, 1500);
           setTimeout(function () {
             // 已有存档的档绝不动游标，否则失败积压的正文会被永久跳过
             try { resetSyncCursorIfFresh(); } catch (e) {}
