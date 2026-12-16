@@ -1,0 +1,13 @@
+{
+  "display_name": "万界快穿系统面板",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js?ver=0.5.4",
+  "css": "style.css?ver=0.5.4",
+  "author": "你",
+  "version": "0.5.4",
+  "homePage": "",
+  "auto_update": false,
+  "minimum_client_version": "1.12.0"
+}
