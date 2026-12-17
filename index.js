@@ -216,7 +216,8 @@
             { id: 's1', icon: '⏳', name: '记忆唤醒怀表', price: '500', keyProp: true, desc: '模式B或C下使用，令对方浮现原世界或其他副本的记忆，可选持续一晚或永久融合。' },
             { id: 's2', icon: '💓', name: '跨界感官共鸣符', price: '400', keyProp: true, desc: '24小时内，双方在百米内可感知彼此的心跳、疼痛与强烈情绪波动。' },
             { id: 's3', icon: '🎁', name: '跨界补给盲盒', price: '120', box: true, desc: '付120星币拆一只。可能开出30～888星币，也可能开出体力胶囊。头奖888。' },
-            { id: 's4', icon: '📡', name: '人脉雷达', price: '250', unlock: 'gps', desc: '永久接通人脉雷达：解锁关系、状态、所在地、动向四栏。没接之前这几栏一直是「未解锁」。' }
+            { id: 's4', icon: '📡', name: '人脉雷达', price: '250', unlock: 'gps', desc: '永久接通人脉雷达：解锁关系、状态、所在地、动向四栏。没接之前这几栏一直是「未解锁」。' },
+            { id: 's5', icon: '👑', name: '万人迷光环', price: '5000', once: 'halo', desc: '一次性买断，永久。戴上之后，每进一个新副本，人物册里每个可攻略的人第一次露面，好感直接 +20（封顶 100）。同一个人只加一次，进了又出不重复算；伪主角不认这个。点击头像可以取下或重新戴上。' }
           ];
 
           // ============================================================
@@ -401,20 +402,23 @@
           }
 
           function buyUnlock(item) {
-            if (!item || !item.unlock) return;
-            if (appState.flags && appState.flags[item.unlock]) { showToast('已经开通过了'); return; }
+            const flagKey = item && (item.unlock || item.once);
+            if (!item || !flagKey) return;
+            if (appState.flags && appState.flags[flagKey]) { showToast('已经开通过了'); return; }
             const cost = parseInt(String(item.price || '0').replace(/[^0-9]/g, ''), 10) || 0;
             const have = coinsNum();
             if (have < cost) { showToast('⚠️ 星币不够，还差 ' + (cost - have)); return; }
             const p = appState.player;
             p.coins = String(have - cost);
             if (!appState.flags) appState.flags = {};
-            appState.flags[item.unlock] = true;
+            appState.flags[flagKey] = true;
+            // 买断的东西到手就是默认戴上的，玩家嫌晃眼可以点掉
+            if (item.once) appState.flags[flagKey + 'On'] = true;
             // 买道具/解锁是面板本地记账，正文里没有戏可演，绝不进后台注入
             saveState();
             renderAllViews();
             flashCoins();
-            showToast('✅ ' + item.name + ' 已开通，雷达四栏全部接入');
+            showToast(item.once ? ('✅ ' + item.name + ' 已到手，现在就戴上了') : ('✅ ' + item.name + ' 已开通，雷达四栏全部接入'));
           }
 
           // ============================================================
@@ -1087,7 +1091,7 @@
 
           const PANEL_JSON_SCHEMA = '{' +
             '"status":"状态（原主世界·待机中 / 副本探索中）","world":"副本名","mode":"记忆模式","relation":"宿命关系",' +
-            '"coinDelta":"这一轮净收支的星币整数，收入为正、支出为负，正文没提就写 0（只报变动，不要报余额）","scene":"当前位置与场景","npcs":"同场的人，没有写无",' +
+            '"coinDelta":"这一轮净收支的星币整数，收入为正、支出为负，正文没提就写 0（只报变动，不要报余额）","scene":"人在哪儿。城市加地点，最多带一栋楼，不写设施名、不写功能说明；超过 14 个字就砍","npcs":"同场的人，没有写无",' +
             '"userMask":"我方在这个世界的具体姓名，是人名不是场合身份","userMaskTitle":"我方在这个世界长期成立的身份，如「沈家二小姐」「沈氏继承人」；当场的座位、场合身份不算","charMask":"跟随穿越的那位在这个世界的具体姓名；正文没给名字就留空","charMaskTitle":"跟随穿越的那位在这个世界长期成立的身份；当场的「宾客」「来客」不算",' +
             '"hp":"生命 0~100 纯数字","sp":"体力 0~100 纯数字","cond":"身体状态，几个字（正常/轻伤/重伤/中毒/昏迷）",' +
             '"date":"世界内日期时刻原文，如 2024年10月01日 08:00","desire":"原主执念原句，没变就照抄上一次",' +
@@ -1501,6 +1505,16 @@
               bag: JSON.stringify(p.bag || []),
               sale: JSON.stringify(p.sale || [])
             };
+            // 抽这一批之前的整份存档。重 roll 同一楼时靠它把这一楼的结果擦干净重来，
+            // 不然两个版本的人会同时挂在册子上，玩家还没决定留哪个就先被记了两份。
+            let _playerBefore = '';
+            try {
+              _playerBefore = JSON.stringify({
+                p: p,
+                paid: appState.affinityPaid || {},
+                shown: appState.affinityShown || {}
+              });
+            } catch (e) {}
             const last = JSON.stringify({
               status: p.status, world: p.world, mode: p.mode, relation: p.relation,
               scene: p.scene, npcs: p.npcs, userMask: p.userMask, charMask: p.charMask,
@@ -1612,6 +1626,30 @@
               }
               applySyncResult(obj, segs, snap, { noDelta: _replayMode });
               s.lastIdx = segs[segs.length - 1].idx;
+              if (_playerBefore) {
+                try {
+                  const bm = s.beforeSnap && typeof s.beforeSnap === 'object' ? s.beforeSnap : (s.beforeSnap = {});
+                  bm[String(s.lastIdx)] = _playerBefore;
+                  // 只留最近三批，再往前的楼玩家不会回滚了
+                  const ks = Object.keys(bm);
+                  if (ks.length > 3) ks.slice(0, ks.length - 3).forEach(function (k) { delete bm[k]; });
+                } catch (e) {}
+              }
+              // 把这一版算完的样子存一份：滑回同一版时直接取上次的结果，不重抽，省一次副 API，
+              // 也不会因为重新抽一次而给出跟第一次不一样的账。
+              try {
+                const _lastSeg = segs[segs.length - 1] || {};
+                const _vkey = String(_lastSeg.idx) + '|' + textSig(segs.map(function (x) { return x.text; }).join('\n'));
+                const vc = (s.verCache && typeof s.verCache === 'object') ? s.verCache : (s.verCache = {});
+                vc[_vkey] = {
+                  p: JSON.stringify(appState.player),
+                  paid: JSON.stringify(appState.affinityPaid || {}),
+                  shown: JSON.stringify(appState.affinityShown || {})
+                };
+                s.verOrder = Array.isArray(s.verOrder) ? s.verOrder : [];
+                s.verOrder.push(_vkey);
+                while (s.verOrder.length > 10) delete vc[s.verOrder.shift()];
+              } catch (e) {}
               segs.forEach(function (x) { markSeenSig(x.sig || textSig(x.text)); });
               pushSyncLog({ read: (got && got.segs ? got.segs.length : segs.length), took: segs.length, head: String((segs[0] && segs[0].text) || '').replace(/\s+/g, ' ').slice(0, 36), res: _replayMode ? '重读校准成功' : '成功' });
               s.fails = 0;
@@ -1852,11 +1890,14 @@
                   if (!clean || !clean.name) return;
                   byName[clean.name] = clean; order.push(clean.name);
                 });
+                const _oldNames = {};
+                oldN.forEach(function (n) { if (n && n.name) _oldNames[n.name] = 1; });
                 const mentioned = {};
                 o.npcList.forEach(function (n) {
                   if (!n || !n.name) return;
                   const clean = sanitizeNpc(n);
                   if (!clean || !clean.name || !String(clean.tag || '').trim()) return;
+                  // 名字必须一字不差才算同一个人。名字像不算——两个人可能真的就叫这种名。
                   mentioned[clean.name] = 1;
                   if (!byName[clean.name]) order.push(clean.name);
                   // 空值不覆盖旧值：这一轮没抽到的字段沿用上一次，绝不因为漏抽就把标签、身份、牵绊冲没
@@ -1881,7 +1922,51 @@
                 p.npcList = freshList.map(function (n) { return Object.assign({}, n, { stale: false }); })
                   .concat(staleList.map(function (n) { return Object.assign({}, n, { stale: true }); }))
                   .filter(function (n) { return n && n.name; })
+                  .filter(function (n) {
+                    const dup = this.find(function (x) { return x !== n && x.name === n.name; });
+                    if (dup) {
+                      Object.keys(n).forEach(function (k) { if (n[k] !== undefined && n[k] !== '') dup[k] = n[k]; });
+                      return false;
+                    }
+                    this.push(n); return true;
+                  }, [])
                   .slice(0, 8);
+
+                // 万人迷光环：每个可攻略的人第一次露面，好感直接 +20，一个人一辈子只加一次。
+                // 用 npc 自己的 _halo 记，出副本再进来不会重算。
+                try {
+                  const haloOn = !!(appState.flags && appState.flags.halo && appState.flags.haloOn !== false);
+                  if (haloOn) {
+                    let _haloWho = 0;
+                    p.npcList.forEach(function (n) {
+                      if (!n || !n.name || n._halo) return;
+                      const rm = String(n.romance || '');
+                      if (rm.indexOf('不可攻略') >= 0 || rm.indexOf('可攻略') < 0) return;
+                      if (String(n.tag || '').indexOf('伪主角') >= 0) return;
+                      const cur = parseInt(n.affinity, 10) || 0;
+                      n.affinity = String(Math.min(100, cur + 20));
+                      n._halo = 1;
+                      _haloWho++;
+                    });
+                    if (_haloWho) { try { showToast('👑 光环生效：' + _haloWho + ' 个人第一眼就对你上心'); } catch (e) {} }
+                  }
+                } catch (e) {}
+
+                // 册子上新添了能攻略的人：这一轮让 001 念一句，不用玩家自己去翻册子
+                try {
+                  // 每轮重算：这轮没有新人就不再挂这句
+                  p._likedNew = [];
+                  const _fresh = p.npcList.filter(function (n) {
+                    if (!n || !n.name || _oldNames[n.name]) return false;
+                    const rm = String(n.romance || '');
+                    return rm.indexOf('可攻略') >= 0 && rm.indexOf('不可攻略') < 0;
+                  });
+                  if (_fresh.length) {
+                    p._likedNew = _fresh.slice(0, 3).map(function (n) {
+                      return n.name + '（好感 ' + (parseInt(n.affinity, 10) || 0) + '/100）';
+                    });
+                  }
+                } catch (e) {}
 
                 // 好感结算：1 点好感 = 1 星币。只付增量、只认历史最高，跌了不退、涨回去也不补发。
                 if (!appState.affinityPaid || typeof appState.affinityPaid !== 'object') appState.affinityPaid = {};
@@ -1962,13 +2047,68 @@
                 setTimeout(function () { try { autoSync({}); } catch (e) {} }, 1200);
               };
 
-              const swipeHandler = function () {
+              const swipeHandler = function (arg) {
                 try {
                   const s = ensureSyncState();
                   const all = chatSegments();
                   if (!all.length) return;
-                  s.lastIdx = Math.max(-1, all[all.length - 1].idx - 1);
+                  // 事件带了楼层号就用它，比猜「最后一条」准
+                  const _argIdx = Number(arg);
+                  const _idx = (isFinite(_argIdx) && _argIdx >= 0) ? _argIdx : all[all.length - 1].idx;
+                  // 这一版之前算过就直接取那份结果，一个字都不用重算
+                  try {
+                    const _cur = all.filter(function (x) { return x.idx === _idx; })[0];
+                    // 跟 collectNewSegments 用同一套清洗，不然指纹对不上，缓存永远不命中
+                    const _clean = _cur ? stripThink(String(_cur.text))
+                      .replace(/<wh_panel>[\s\S]*?<\/wh_panel>/gi, '')
+                      .replace(/\[WH_PANEL\][\s\S]*?\[\/WH_PANEL\]/gi, '')
+                      .replace(/^[ \t]*CHOICE[ \t]*[|｜].*$/gim, '')
+                      .trim() : '';
+                    const _sig = _clean ? textSig(_clean) : '';
+                    const vc = s.verCache || {};
+                    const hit = _sig ? vc[String(_idx) + '|' + _sig] : null;
+                    if (hit && hit.p) {
+                      const _obj = JSON.parse(hit.p);
+                      const pp = appState.player;
+                      Object.keys(pp).forEach(function (k) { if (!(k in _obj)) delete pp[k]; });
+                      Object.assign(pp, _obj);
+                      if (hit.paid) appState.affinityPaid = JSON.parse(hit.paid);
+                      if (hit.shown) appState.affinityShown = JSON.parse(hit.shown);
+                      s.lastIdx = Math.max(Number(s.lastIdx) || 0, _idx);
+                      saveState();
+                      try { renderAllViews(); } catch (e) {}
+                      showToast('这一版之前算过，直接用上次的结果');
+                      return;
+                    }
+                  } catch (e) {}
+                  // 滑的是很靠前的老楼时别倒游标：那会把后面十几楼全部重抽一遍，账就乱了
+                  if (_idx < Number(s.lastIdx || 0) - 1) {
+                    showToast('这一楼已经翻过去了，滑动不重算');
+                    return;
+                  }
+                  // 重 roll：这一楼换了个版本，之前从这一楼抽出来的东西（人、好感、钱、进度）全部作废，
+                  // 回到抽它之前的样子，再拿新版本重抽一遍。两个版本来回滑，册子上始终只有当前这一版。
+                  let _rolled = false;
+                  try {
+                    const bm = s.beforeSnap;
+                    const saved = bm && bm[String(_idx)];
+                    if (saved) {
+                      const _raw = JSON.parse(saved);
+                      // 老存档里这份快照只存了 player，没有好感付账表；两种都认
+                      const obj = (_raw && _raw.p) ? _raw.p : _raw;
+                      const pp = appState.player;
+                      Object.keys(pp).forEach(function (k) { if (!(k in obj)) delete pp[k]; });
+                      Object.assign(pp, obj);
+                      if (_raw && _raw.paid) appState.affinityPaid = JSON.parse(JSON.stringify(_raw.paid));
+                      if (_raw && _raw.shown) appState.affinityShown = JSON.parse(JSON.stringify(_raw.shown));
+                      _rolled = true;
+                      saveState();
+                      try { renderAllViews(); } catch (e) {}
+                    }
+                  } catch (e) {}
+                  s.lastIdx = Math.max(-1, _idx - 1);
                   saveState();
+                  if (_rolled) showToast('这一楼换了版本，已退回上一次的结果重新读');
                   setTimeout(function () { try { autoSync({}); } catch (e) {} }, 1200);
                 } catch (e) {}
               };
@@ -2109,6 +2249,15 @@
               const th = hostWin.TavernHelper || window.TavernHelper;
               if (!th || typeof th.injectPrompt !== 'function') return false;
               let txt = '【本副本恒定设定·每轮照此演绎，不得改动】\n';
+              txt += '【时间】每场戏都写清这个世界自己的日期与时刻，不写「过了一会儿」「天色渐晚」。\n';
+              txt += '【进度】每轮结束报一次气运回收的量，-3 到 +3。拿不出正当理由就不加分，也别长期停在原地不动。\n';
+              txt += '【任务】已接的支线要在后续正文里被推进或提及，不许挂上就忘。\n';
+              try {
+                const _ln = Array.isArray(p._likedNew) ? p._likedNew : [];
+                if (_ln.length) {
+                  txt += '【播报】001 这一轮开口念一句：检测到可攻略人物' + _ln.join('、') + '。一句就够，念完接着演。\n';
+                }
+              } catch (e) {}
               if (lore.world) txt += '世界：' + lore.world + '\n';
               if (lore.fault) txt += '病灶：' + lore.fault + '\n';
               if (lore.end) txt += '走向：' + lore.end + '\n';
@@ -2117,7 +2266,7 @@
               }
               // 位次定级：{{char}} 的剧情权重绝对禁止高于原主角
               txt += '\n【人物位次】所有有可攻略标签的角色权重是相同的。{{char}} 的剧情权重绝对禁止高于原主角，一轮里谁有戏谁占场，不自动给 {{char}} 留位置，禁止默认 {{char}} 一定出场。伪主角是被压的那个人，不是攻略对象，也不跟他发展关系。\n';
-              txt += '【出场】默认缺席，不默认在场。一个人出不出现，只看三件事：他这会儿有没有自己的事要办（一件具体的事，不是「他在场」）、这件事跟本轮正在发生的事有没有直接关系、他知不知道这边出了事。一条不满足就不写他。不给比例、不给轮次，允许连续很多轮没有某个人，也允许某一轮突然挤满人。\n';
+              txt += '【出场】默认缺席，不默认在场。一个人出不出现，只看三件事：他这会儿有没有自己的事要办（一件具体的事，不是「他在场」）、这件事跟本轮正在发生的事有没有直接关系、他知不知道这边出了事。一条不满足就不写他。不给比例、不给轮次，允许连续很多轮没有某个人，也允许某一轮突然挤满人。册子上写着「在场」，只说明上一段他在，这一轮写不写他得重新判；{{char}} 连着几轮不出场是正常状态，不是漏写。\n';
               const _line = function (n) {
                 const tg = String(n.tag || '');
                 const _r = String(n.romance || '');
@@ -2993,6 +3142,35 @@
                 box-shadow: inset 0 1px 3px rgba(0,0,0,.2); cursor: pointer; overflow: hidden;
               }
               .st-wh-avatar-box:hover { filter: brightness(1.06); }
+              /* 万人迷光环：方形金环贴着像素风的边，四角各一点星芒在闪 */
+              .st-wh-avatar-box.is-halo { overflow: visible; border-color: #d9a441; }
+              .st-wh-avatar-box.is-halo img { border-radius: 3px; }
+              .st-wh-avatar-box.is-halo::before {
+                content: ''; position: absolute; inset: -4px; border-radius: 7px; padding: 2px; box-sizing: border-box;
+                background: conic-gradient(from 0deg,#f6c76a,#fff6cd,#d99a2b,#fff2bf,#f6c76a);
+                -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+                -webkit-mask-composite: xor; mask-composite: exclude;
+                animation: wh-halo-flow 4.2s ease-in-out infinite;
+                filter: drop-shadow(0 0 5px rgba(240,196,110,.85));
+                pointer-events: none;
+              }
+              .st-wh-avatar-box.is-halo::after {
+                content: ''; position: absolute; inset: -9px; border-radius: 10px; pointer-events: none;
+                background:
+                  radial-gradient(circle at 50% 0%, #fff9df 0 1.8px, rgba(255,236,170,0) 3px),
+                  radial-gradient(circle at 100% 50%, #fff9df 0 1.5px, rgba(255,236,170,0) 2.6px),
+                  radial-gradient(circle at 50% 100%, #fff9df 0 1.8px, rgba(255,236,170,0) 3px),
+                  radial-gradient(circle at 0% 50%, #fff9df 0 1.5px, rgba(255,236,170,0) 2.6px);
+                animation: wh-halo-twinkle 2.6s ease-in-out infinite;
+              }
+              @keyframes wh-halo-flow {
+                0%, 100% { filter: drop-shadow(0 0 5px rgba(240,196,110,.85)) brightness(1); }
+                50% { filter: drop-shadow(0 0 9px rgba(255,214,140,1)) brightness(1.2); }
+              }
+              @keyframes wh-halo-twinkle {
+                0%, 100% { opacity: .45; transform: scale(.96); }
+                50% { opacity: 1; transform: scale(1.04); }
+              }
               .st-wh-avatar-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
               .st-wh-avatar-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
               .st-wh-mode-tag{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;font-size:11px;line-height:1.7;background:var(--wh-chip-bg);color:var(--wh-text);border:1px solid var(--wh-chip-bd);vertical-align:middle;font-weight:400;letter-spacing:0;}
@@ -3235,6 +3413,13 @@
               .st-wh-hero-btn span.sub { font-size: 11px; font-weight: normal; color: var(--wh-ink); }
 
               .st-wh-sec-label { background: var(--wh-text); color: var(--wh-surface); padding: 4px 10px; font-size: 12px; font-weight: bold; border-radius: 3px; display: inline-block; align-self: flex-start; }
+              .st-wh-shop-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+              .st-wh-shop-tab {
+                flex: 1 1 0; padding: 7px 0; font-size: 13px; font-weight: bold; cursor: pointer;
+                background: var(--wh-chip-bg); color: var(--wh-text2); border: 2px solid var(--wh-text); border-radius: 4px;
+                box-shadow: inset 0 1px 0 var(--wh-edge);
+              }
+              .st-wh-shop-tab.on { background: var(--wh-brown-mid); color: var(--wh-ink); box-shadow: inset 0 -2px 0 var(--wh-border); }
               .st-wh-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 8px; }
 
               /* 原作类型：4-4-3 十一格 */
@@ -3695,11 +3880,17 @@
                         <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
                       </div>
 
-                      <div class="st-wh-sec-label">🛒 常驻道具（买进行囊，或当场激活触发剧情）</div>
-                      <div class="st-wh-grid" id="st-wh-shop-system"></div>
+                      <div class="st-wh-shop-tabs">
+                        <button type="button" class="st-wh-shop-tab on" data-shop-tab="perm">🛒 常驻</button>
+                        <button type="button" class="st-wh-shop-tab" data-shop-tab="sale">⌛ 限时</button>
+                      </div>
 
-                      <div class="st-wh-sec-label">⌛ 限时售卖（上架有时限，点击买进行囊）</div>
-                      <div id="st-wh-shop-sale"></div>
+                      <div id="st-wh-shop-perm">
+                        <div class="st-wh-hint" style="text-align:left;margin:0 0 8px;">买进行囊，或当场激活触发剧情</div>
+                        <div class="st-wh-grid" id="st-wh-shop-system"></div>
+                      </div>
+
+                      <div id="st-wh-shop-sale" style="display:none;"></div>
                     </div>
 
                     <!-- 行囊 -->
@@ -4071,7 +4262,8 @@
             const genre = genreVal || selectedCompass.genre;
             const tail = '\n[原作类型说明]: 这一项指的是原世界那本原作的作品类型，只决定叙事腔调、桥段密度和人物关系底色，不决定玩家自己的感情走向；选了就照着那类文的味道写，不要自己加料换味' +
               '\n[约束]: 这几项是剧情照着走的东西，不要念出来；也不写"选"这个动作——不叙述选择过程，不写拨动罗盘、点开面板、翻看选项' +
-              '\n[步骤]: 1) 001 播报【当前已载入副本：×】 2) 按世界书把副本讲成一个故事 3) 下发长线主线与原主执念 4) 切入第一幕落在具体动作上（四步可跨轮）' +
+              '\n[步骤]: 1) 001 播报【当前已载入副本：×】 2) 把副本讲成一个故事 3) 下发长线主线与原主执念 4) 切入第一幕落在具体动作上（四步可跨轮）' +
+              '\n[时间]: 每一场戏都写清这个世界自己的日期与时刻（「十月十日晚八点」「三月二十·酉时」），不写「过了一会儿」「天色渐晚」这类含糊话' +
               '\n[系统台词格式]: 单独成段，整句包在 >【】里（例：>【宿主你好，我是快穿统管系统001】）';
             let cmd = '[开启副本]\n[世界]: ' + (customVal ? '自定义世界' : selectedCompass.world) +
               '\n[记忆模式]: ' + selectedCompass.mode +
@@ -4513,6 +4705,9 @@
               } else {
                 avBox.textContent = av;
               }
+              const haloOn = !!(appState.flags && appState.flags.halo && appState.flags.haloOn !== false);
+              avBox.classList.toggle('is-halo', haloOn);
+              avBox.title = haloOn ? '点击更换头像（万人迷光环已佩戴）' : '点击更换头像';
             }
 
             const clSpan = hostDoc.getElementById('st-wh-home-cleared');
@@ -5095,25 +5290,78 @@
               try { applyNpcView(); } catch (e) {}
             }
 
+            // 商城：常驻／限时两页切换，一次只摊开一组
+            try {
+              const permBox = hostDoc.getElementById('st-wh-shop-perm');
+              const saleWrap0 = hostDoc.getElementById('st-wh-shop-sale');
+              const tabs = hostDoc.querySelectorAll('#st-wh-pane-shop [data-shop-tab]');
+              let tab = (appState.ui && appState.ui.shopTab) === 'sale' ? 'sale' : 'perm';
+              const paintTab = function () {
+                if (permBox) permBox.style.display = tab === 'perm' ? '' : 'none';
+                if (saleWrap0) saleWrap0.style.display = tab === 'sale' ? '' : 'none';
+                tabs.forEach(function (b) {
+                  const on = b.getAttribute('data-shop-tab') === tab;
+                  b.classList.toggle('on', on);
+                });
+              };
+              tabs.forEach(function (b) {
+                b.onclick = function () {
+                  tab = b.getAttribute('data-shop-tab') === 'sale' ? 'sale' : 'perm';
+                  if (!appState.ui) appState.ui = {};
+                  appState.ui.shopTab = tab;
+                  saveState();
+                  paintTab();
+                };
+              });
+              paintTab();
+            } catch (e) {}
+
             // 商城：支持“静默买进背包”与“当场买并触发AI演绎”
             const sysShopBox = hostDoc.getElementById('st-wh-shop-system');
             if (sysShopBox) {
-              sysShopBox.innerHTML = SYSTEM_SHOP.map(function (item, si) {
-                const owned = item.unlock && appState.flags && appState.flags[item.unlock];
-                const btns = item.box
-                  ? '<button type="button" class="st-wh-mini-btn box" data-open-box="' + si + '">拆一个（' + item.price + '星币）</button>'
-                  : (item.unlock
-                    ? (owned
-                      ? '<button type="button" class="st-wh-mini-btn gray" disabled>已开通</button>'
-                      : '<button type="button" class="st-wh-mini-btn amber" data-unlock="' + si + '">付 ' + item.price + ' 星币开通</button>')
-                    : ('<button type="button" class="st-wh-mini-btn" data-buy-bag="' + si + '">买进行囊</button>' +
-                      '<button type="button" class="st-wh-mini-btn amber" data-buy-now="' + si + '">购买并立即触发</button>'));
-                return '<div class="st-wh-item-btn" style="cursor:default;">' +
+              const _ownedOf = function (item) {
+                const k = item && (item.unlock || item.once);
+                return !!(k && appState.flags && appState.flags[k]);
+              };
+              // 还能买的在上，买过就没了的压到底；折叠与否不影响这个顺序
+              const _shopOrder = SYSTEM_SHOP.map(function (it, i) { return i; })
+                .sort(function (a, b) {
+                  const oa = _ownedOf(SYSTEM_SHOP[a]) ? 1 : 0, ob = _ownedOf(SYSTEM_SHOP[b]) ? 1 : 0;
+                  return oa - ob || a - b;
+                });
+              sysShopBox.innerHTML = _shopOrder.map(function (si) {
+                const item = SYSTEM_SHOP[si];
+                const owned = _ownedOf(item);
+                let btns = '';
+                if (item.box) {
+                  btns = '<button type="button" class="st-wh-mini-btn box" data-open-box="' + si + '">拆一个（' + item.price + '星币）</button>';
+                } else if (owned) {
+                  btns = '<button type="button" class="st-wh-mini-btn gray" disabled>' + (item.once ? '已拥有' : '已开通') + '</button>' +
+                    (item.once && appState.flags && appState.flags[item.once + 'On'] === false
+                      ? '<button type="button" class="st-wh-mini-btn" data-toggle-once="' + si + '">戴上</button>'
+                      : (item.once ? '<button type="button" class="st-wh-mini-btn" data-toggle-once="' + si + '">取下</button>' : ''));
+                } else if (item.unlock || item.once) {
+                  btns = '<button type="button" class="st-wh-mini-btn amber" data-unlock="' + si + '">付 ' + item.price + ' 星币' + (item.once ? '买断' : '开通') + '</button>';
+                } else {
+                  btns = '<button type="button" class="st-wh-mini-btn" data-buy-bag="' + si + '">买进行囊</button>' +
+                    '<button type="button" class="st-wh-mini-btn amber" data-buy-now="' + si + '">购买并立即触发</button>';
+                }
+                return '<div class="st-wh-item-btn" style="cursor:default;' + (owned ? 'opacity:.55;' : '') + '">' +
                   '<strong>' + item.icon + ' ' + esc(item.name) + '（' + item.price + '星币）</strong>' +
                   '<span class="tag">' + esc(item.desc) + '</span>' +
                   '<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">' + btns +
                   '</div></div>';
               }).join('');
+              sysShopBox.querySelectorAll('[data-toggle-once]').forEach(function (btn) {
+                btn.onclick = function () {
+                  const it = SYSTEM_SHOP[Number(btn.getAttribute('data-toggle-once'))];
+                  if (!it || !it.once) return;
+                  const on = appState.flags[it.once + 'On'] !== false;
+                  appState.flags[it.once + 'On'] = !on;
+                  saveState(); renderAllViews();
+                  showToast(on ? ('已取下 ' + it.name) : ('已戴上 ' + it.name));
+                };
+              });
               sysShopBox.querySelectorAll('[data-buy-bag]').forEach(function (btn) {
                 btn.onclick = function () {
                   const it = SYSTEM_SHOP[Number(btn.getAttribute('data-buy-bag'))];
@@ -5137,7 +5385,10 @@
             const saleBox = hostDoc.getElementById('st-wh-shop-sale');
             if (saleBox) {
               saleBox.innerHTML = p.sale.length
-                ? '<div class="st-wh-grid">' + p.sale.map(function (x, i) {
+                ? '<div class="st-wh-grid">' + p.sale.map(function (x, i) { return i; })
+                  .sort(function (a, b) { return (saleExpired(p.sale[a]) ? 1 : 0) - (saleExpired(p.sale[b]) ? 1 : 0) || a - b; })
+                  .map(function (i) {
+                  const x = p.sale[i];
                   const gone = saleExpired(x);
                   return '<button type="button" class="st-wh-item-btn" data-sale="' + i + '"' + (gone ? ' style="opacity:.5;"' : '') + '>' +
                     '<strong>⌛ ' + esc(x.name) + '（' + esc(x.price || '?') + '星币）</strong>' +

@@ -3,10 +3,10 @@
   "loading_order": 100,
   "requires": [],
   "optional": [],
-  "js": "index.js?ver=0.5.4y",
-  "css": "style.css?ver=0.5.4y",
+  "js": "index.js?ver=0.5.6d",
+  "css": "style.css?ver=0.5.6d",
   "author": "你",
-  "version": "0.5.4",
+  "version": "0.5.6",
   "homePage": "",
   "auto_update": false,
   "minimum_client_version": "1.12.0"
