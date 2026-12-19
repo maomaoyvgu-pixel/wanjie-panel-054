@@ -84,11 +84,11 @@
               npcs: '无',
               userMask: '（原世界身份）',
               charMask: '（原世界身份）',
-              mainQuestTitle: '暂无主线',
-              mainQuestDesc: '开启副本后由系统 001 下发',
+              mainQuestTitle: '',
+              mainQuestDesc: '',
               mainQuestProgress: '0',
               mainQuestReward: '0/100',
-              desire: '未明',
+              desire: '',
               hp: '100',
               sp: '100',
               cond: '正常',
@@ -217,7 +217,7 @@
             { id: 's2', icon: '💓', name: '跨界感官共鸣符', price: '400', keyProp: true, desc: '24小时内，双方在百米内可感知彼此的心跳、疼痛与强烈情绪波动。' },
             { id: 's3', icon: '🎁', name: '跨界补给盲盒', price: '120', box: true, desc: '付120星币拆一只。可能开出30～888星币，也可能开出体力胶囊。头奖888。' },
             { id: 's4', icon: '📡', name: '人脉雷达', price: '250', unlock: 'gps', desc: '永久接通人脉雷达：解锁关系、状态、所在地、动向四栏。没接之前这几栏一直是「未解锁」。' },
-            { id: 's5', icon: '👑', name: '万人迷光环', price: '5000', once: 'halo', desc: '一次性买断，永久。戴上之后，每进一个新副本，人物册里每个可攻略的人第一次露面，好感直接 +20（封顶 100）。同一个人只加一次，进了又出不重复算；伪主角不认这个。点击头像可以取下或重新戴上。' }
+            { id: 's5', icon: '👑', name: '万人迷光环', price: '5000', once: 'halo', desc: '一次性买断，永久。戴上之后，每进一个新副本，人物册里每个人第一次露面，好感直接 +20（封顶 100）。同一个人只加一次，进了又出不重复算；伪主角不认这个。点击头像可以取下或重新戴上。' }
           ];
 
           // ============================================================
@@ -1101,7 +1101,7 @@
             '"sale":[{"name":"限时商品","price":"价格","expire":"剩余上架时间","desc":"效果"}],' +
             '"bag":["12个格子，空位写空置格"],' +
             '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字","zones":["这个世界的 6~8 个场域名，两个到五个字的词，如书房、庭院、商会、码头、城外"]},' +
-            '"npcList":[{"name":"姓名","tag":"伪主角/原主角/{{char}}/重要配角，只能填这四个之一","romance":"可攻略/不可攻略","affinity":"好感 0~100 的整数；只有 romance 填「可攻略」才填，其余留空","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
+            '"npcList":[{"name":"姓名","tag":"伪主角/原主角/{{char}}，只能是这三个之一，分不清就留空","affinity":"好感 0~100 的整数；伪主角留空，其余人都要填","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
             '"sys":{"persona":"当前性格","sysLine":"001 看到这一轮最想吐槽的一句话，30字内，可以阴阳，可以空"},' +
             '"cleared":[{"world":"结算的副本名","rank":"S/A/B/C","note":"一句话结局","title":"称号"}],' +
             '"choices":[{"act":"此刻能做的具体事，不超过12字","dir":"一句方向，不超过16字"}]' +
@@ -1209,35 +1209,29 @@
           // 楼层号会被摘要插件收走、被删楼、被重排，靠它判断「这段抽过没有」迟早失效；
           // 只要这段字还在桌面上，指纹就认得出是同一段。
 
-          // 人物落地前的最后一道闸：tag 归一化，并按 tag 定档
+          // 人物落地前的最后一道闸：tag 归一化
           function sanitizeNpc(n) {
             if (!n || !n.name) return n;
             const out = Object.assign({}, n);
             out.name = String(out.name).trim().slice(0, 20);
-            delete out.bonds;   // 老存档里残留的牵绊字段，清掉
+            delete out.bonds;     // 老存档里残留的牵绊字段，清掉
+            delete out.romance;   // 「可攻略 / 不可攻略 / 可交好」这套分档已经取消，字段直接扔掉
             // 不再按亲属/辈分拦截：册子收谁只看 tag，不看关系
-            // tag 归一化：老存档的「可攻略配角」并进「重要配角」；「搭档」之类别名归到 {{char}}
+            // tag 只有三个值。其余（配角、可攻略配角、旧档的「重要配角」）一律清空 ——
+            // 「重要配角」这个档位由模型自己判，它分不清什么算重要，最后把父辈、管家、路人全标成重要配角。
+            // 与其让它猜，不如只留三个它猜得准的：谁偷气运、谁是原男女主、谁跟着穿越。
             let t = String(out.tag || '').trim();
-            if (t.indexOf('可攻略配角') >= 0) t = '重要配角';
-            else if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) t = '{{char}}';
+            if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) t = '{{char}}';
             else if (t.indexOf('伪') >= 0) t = '伪主角';
             else if (t.indexOf('原主角') >= 0) t = '原主角';
-            else if (t.indexOf('重要配角') >= 0) t = '重要配角';
             else t = '';
-            if (!t) { out.romance = '不可攻略'; out.affinity = ''; out.tag = ''; return out; }
+            if (!t) { out.affinity = ''; out.tag = ''; return out; }
             out.tag = t;
-
-            // 可攻略只看分量，不看态度、不看性别：能追的只有四档里的后三档
-            if (t === '伪主角') {
-              out.romance = '不可攻略';
-              out.affinity = '';        // 他是要被压下去的人，不是攻略对象，不给好感
-            } else {
-              out.romance = '可攻略';   // 原主角 / {{char}} / 重要配角：一律可追
-              let v = parseInt(out.affinity, 10);
-              if (isNaN(v)) v = 0;
-              out.affinity = String(Math.max(0, Math.min(100, v)));
-              return out;
-            }
+            // 只有伪主角不给好感：他是要被压下去的人。其余人一律有好感，不再分类。
+            if (t === '伪主角') { out.affinity = ''; return out; }
+            let v = parseInt(out.affinity, 10);
+            if (isNaN(v)) v = 0;
+            out.affinity = String(Math.max(0, Math.min(100, v)));
             return out;
           }
 
@@ -1509,18 +1503,24 @@
             // 不然两个版本的人会同时挂在册子上，玩家还没决定留哪个就先被记了两份。
             let _playerBefore = '';
             try {
+              // 存档里必须连同 appState 上那几本账一起存：只存 player 的话，重 roll 退回去之后，
+// 好感付账表、世界概述分档、通关册、选项都停在新版本上，人回来了账却没回来。
               _playerBefore = JSON.stringify({
                 p: p,
                 paid: appState.affinityPaid || {},
-                shown: appState.affinityShown || {}
+                shown: appState.affinityShown || {},
+                loreAt: appState.loreAt || {},
+                cleared: appState.cleared || [],
+                choices: appState.choices || []
               });
             } catch (e) {}
             const last = JSON.stringify({
               status: p.status, world: p.world, mode: p.mode, relation: p.relation,
               scene: p.scene, npcs: p.npcs, userMask: p.userMask, charMask: p.charMask,
-              mainQuestTitle: p.mainQuestTitle, mainQuestProgress: p.mainQuestProgress,
-              mainQuestDesc: p.mainQuestDesc, subs: p.subs, sale: p.sale, bag: p.bag,
-              hp: p.hp, sp: p.sp, cond: p.cond, date: p.date, desire: p.desire,
+              mainQuestTitle: isPlaceholder(p.mainQuestTitle) ? '' : p.mainQuestTitle, mainQuestProgress: p.mainQuestProgress,
+              mainQuestDesc: isPlaceholder(p.mainQuestDesc) ? '' : p.mainQuestDesc, subs: p.subs, sale: p.sale, bag: p.bag,
+              hp: p.hp, sp: p.sp, cond: p.cond, date: p.date,
+              desire: isPlaceholder(p.desire) ? '' : p.desire,
               lore: p.lore, npcList: p.npcList
             });
 
@@ -1587,12 +1587,12 @@
               'lore.world 写这个世界是什么地方、什么时代、什么规矩；lore.fault 写它正在出什么毛病；lore.end 写如果没人管会烂成什么样。' +
               '世界全貌按角色卡原设定写，正文没交代的部分以角色卡为准，两边都没有就留空，不许编。' +
               'lore.zones 是这个世界的场域清单，开场那轮给 6~8 个短名（书房、庭院、商会、码头、城外这种），之后没变就原样照抄。' +
-              'npcList 的判据是「这个人对剧情有分量」：角色卡里写明的主角、反派、核心配角只要在这一段里露过面，必须收进来，不许因为正文只提了一句就漏掉；' +
-              '只是背景板、露一面就没戏的过场人物，不要为了凑数收进来。' +
-              'tag 只有四个值：伪主角（气运之子，主线压的就是他，只提了名字也要收）、原主角（原男主原女主）、{{char}}（跟随穿越的那位）、重要配角（有独立戏份、撑得起剧情、原作里本来就有位置的人）。' +
-              '收人先看有没有戏：戏份少但设定上分量极重的也算（比如人尽皆知却始终没正面出场的那位），只是背景板、露一面就走的过场人物不算。' +
-              'romance 分三档：可攻略＝原主角、{{char}}、重要且有魅力的配角（原世界男二、反派等）；不可攻略但可以交好＝玩家可以撩、可以招惹、可以发展关系，只是系统不给他设攻略线、不算进度；不可攻略且不可交好＝伪主角。所有有可攻略标签的角色权重是相同的。' +
-              'affinity 是好感 0~100，只对「可攻略」的人给。第一次照面最多给到 10；涨一分都要有正文里指得出来的具体举动，没实质进展就原样照抄上一次，绝不许因为聊了几句、给个好脸就跳到 50 以上。' +
+              'npcList 只收三种人，多一个都不收：伪主角、原主角、{{char}}。' +
+              '角色卡里写明的这些人在这一段里露过面就必须收进来，正文只提了一句也不许漏。' +
+              '其他人一律不收——管家、父辈、上司、搭档、只露一面的过场人物，哪怕戏份不少也不收。不要为了凑数往里塞人。' +
+              'tag 只有三个值：伪主角（气运之子，主线压的就是他）、原主角（原男主原女主）、{{char}}（跟随穿越的那位）。' +
+              '分不清是哪一个就留空，留空这个人就不会进册子。宁可漏，不许硬塞一个最近似的。' +
+              'affinity 是好感 0~100，只有伪主角不给，其余人都要给。第一次照面最多给到 10；涨一分都要有正文里指得出来的具体举动，没实质进展就原样照抄上一次，绝不许因为聊了几句、给个好脸就跳到 50 以上。' +
               'zone 填他此刻所在的场域，必须从 lore.zones 里挑一个，挑不到就按最接近的填。' +
               'sys.sysLine 是 001 看到这一轮最想吐槽的一句话，30 字内，可以阴阳、可以刻薄，不许是夸奖，不许解释剧情，凑不出就留空。' +
               getCharCardBrief();
@@ -1644,7 +1644,10 @@
                 vc[_vkey] = {
                   p: JSON.stringify(appState.player),
                   paid: JSON.stringify(appState.affinityPaid || {}),
-                  shown: JSON.stringify(appState.affinityShown || {})
+                  shown: JSON.stringify(appState.affinityShown || {}),
+                  loreAt: JSON.stringify(appState.loreAt || {}),
+                  cleared: JSON.stringify(appState.cleared || []),
+                  choices: JSON.stringify(appState.choices || [])
                 };
                 s.verOrder = Array.isArray(s.verOrder) ? s.verOrder : [];
                 s.verOrder.push(_vkey);
@@ -1691,6 +1694,58 @@
             });
           }
 
+          // 占位值 = 「还没抽到」。它只能用于显示层兜底，绝不能存下来再当数据喂回给模型：
+          // 模型读到「执念：未明」会照抄「未明」，读到「主线：暂无主线」会照抄「暂无主线」，
+          // 一旦存进档案就等于把这个字段判了死刑。
+          function isPlaceholder(v) {
+            const s = String(v === undefined || v === null ? '' : v).trim();
+            if (!s) return true;
+            return /^(未明|未记录|未建立|未填写|暂无|暂无主线|未知|不详|无|没有|空|待定|null|undefined|nan|-|—|--|\?|？)$/.test(s);
+          }
+
+          // 本轮抽到的「纯剧情字段」。必须在 clearInstanceData 之后调用。
+          function applyStoryFields(p, o) {
+            ['scene', 'npcs', 'userMask', 'charMask', 'userMaskTitle', 'charMaskTitle', 'mainQuestDesc']
+              .forEach(function (k) {
+                if (o[k] === undefined || o[k] === null) return;
+                const v = String(o[k]).trim();
+                if (v) p[k] = v.slice(0, 120);
+              });
+            // 马甲里混进来的场合身份在这里剥掉（「邵荆门（宾客）」→「邵荆门」）
+            p.userMask = cleanMask(p.userMask) || p.userMask;
+            p.charMask = cleanMask(p.charMask) || p.charMask;
+            // 时间单独判：模型经常把「卷2」、场景名、「未记录」当成日期塞进来，
+            // 一旦写进去，本地明明抓到了真日期也会被这三个字盖掉，首页就永远显示未记录。
+            // 只认长得像时间的串，其余一律不采信（保留上一次/本地抓到的值）。
+            if (o.date !== undefined && o.date !== null) {
+              const _cd = String(o.date).trim();
+              if (_cd && looksLikeDate(_cd)) p.date = _cd.slice(0, 40);
+            }
+            // 主线标题：一个副本只有一个，首次写下就锁住，之后不许被重抽改名
+            if (o.mainQuestTitle !== undefined && o.mainQuestTitle !== null) {
+              const _t = String(o.mainQuestTitle).trim();
+              if (!isPlaceholder(_t) && isPlaceholder(p.mainQuestTitle)) p.mainQuestTitle = _t.slice(0, 30);
+            }
+            // 执念：一个副本只有一句，首次抽到就冻住。世界书写明「执念不得改写」，
+            // 所以它不跟着每轮重抽走 —— 每轮重抽只会越抽越散，最后连原句都留不下。
+            if (o.desire !== undefined && o.desire !== null) {
+              const _d = String(o.desire).trim();
+              if (!isPlaceholder(_d) && isPlaceholder(p.desire)) p.desire = _d.slice(0, 150);
+            }
+            // 数值夹紧：模型偶尔给「150」「生命 80」「−5」这类东西
+            ['hp', 'sp'].forEach(function (k) {
+              if (o[k] === undefined || o[k] === null) return;
+              const m = String(o[k]).match(/-?\d+/);
+              if (!m) return;
+              const v = parseInt(m[0], 10);
+              if (!isNaN(v)) p[k] = String(Math.max(0, Math.min(100, v)));
+            });
+            if (o.cond !== undefined && o.cond !== null) {
+              const c = String(o.cond).trim();
+              if (c) p.cond = c.slice(0, 8);
+            }
+          }
+
           function applySyncResult(o, segs, snap, opts) {
             if (!o || typeof o !== 'object') return;
             if (opts && opts.noDelta) {
@@ -1699,24 +1754,25 @@
             }
             const p = appState.player;
             const backup = JSON.stringify(p);
+            // 这一轮还会改 appState 上的这几样：好感账本、显示值、世界概述分档、通关册、选项、001 台词时间。
+            // 只备份 player 的话，中途抛错回滚后，星币账本已经记过这笔，下次再涨就不发钱了 —— 一起备份，一起回滚。
+            const backupAux = JSON.stringify({
+              paid: appState.affinityPaid,
+              shown: appState.affinityShown,
+              loreAt: appState.loreAt,
+              cleared: appState.cleared,
+              choices: appState.choices,
+              sysLineAt: appState.sysLineAt
+            });
             try {
-              // ① 场景与人物描述（纯剧情，直接写）
-              ['status', 'world', 'mode', 'relation', 'scene', 'npcs',
-                'userMask', 'charMask', 'userMaskTitle', 'charMaskTitle', 'mainQuestTitle', 'mainQuestDesc',
-                'hp', 'sp', 'cond', 'desire'
-              ].forEach(function (k) {
+              // ① 这里只写「用来判断该不该清场」的四个字段。
+              //    其余剧情字段一律等清场之后再写，见 ② 之二 applyStoryFields。
+              //    顺序不能反：换副本那一轮 clearInstanceData 会把生命、体力、时间、执念、主线文案
+              //    重置成初始值，先写后清等于把这一轮刚抽到的内容自己抹掉；而且抹成「未明 / 暂无主线」
+              //    这种占位值喂回去，模型读到占位值就照抄，于是永远补不回来。
+              ['status', 'world', 'mode', 'relation'].forEach(function (k) {
                 if (o[k] !== undefined && o[k] !== null && String(o[k]).trim() !== '') p[k] = String(o[k]).trim();
               });
-              // 马甲里混进来的场合身份在这里剥掉（「邵荆门（宾客）」→「邵荆门」）
-              p.userMask = cleanMask(p.userMask) || p.userMask;
-              p.charMask = cleanMask(p.charMask) || p.charMask;
-              // 时间单独判：模型经常把「卷2」、场景名、「未记录」当成日期塞进来，
-              // 一旦写进去，本地明明抓到了真日期也会被这三个字盖掉，首页就永远显示未记录。
-              // 只认长得像时间的串，其余一律不采信（保留上一次/本地抓到的值）。
-              if (o.date !== undefined && o.date !== null) {
-                const _cd = String(o.date).trim();
-                if (_cd && looksLikeDate(_cd)) p.date = _cd.slice(0, 40);
-              }
 
               // ② 副本状态机：先翻状态位（换副本会清零），再累加本轮增量
               const _st = String(p.status || '').replace(/\s/g, '');
@@ -1743,7 +1799,15 @@
               }
               if (p.inst && !_sameWorld) {
                 // 换副本：上个副本的支线、委托、限时货、人物册、世界概述、主线进度、身体状态都不能带过来
-                clearInstanceData(p, { resetQuestText: true });
+                // toWorld 必须把新世界名传进去：世界概述是按世界名分档存的，不传就会一律读到主世界那一档，
+                // 新副本首页显示的是主世界的概述，回家再进来又读不到自己那一档。
+                clearInstanceData(p, { resetQuestText: true, toWorld: _wd });
+              }
+              // 从主世界踏进副本（含回到同一个副本）：概述按世界名取回。
+              // 这一步不能省：回家那一轮 p.lore 被换成了主世界那一档，进副本时又不清场，
+              // 于是新副本首页一直挂着主世界的概述，明明来过一次也读不回自己那一档。
+              if (p.inst && !_prevInst) {
+                try { p.lore = (appState.loreAt || {})[_wd] || {}; } catch (e) { p.lore = {}; }
               }
               p._lastWorld = _wd;
               if (!p.inst && (_prevInst || _prevWorld)) {
@@ -1751,6 +1815,10 @@
                 clearInstanceData(p);   // 委托池、限时货、主线奖励标记一起清，别让上个世界的公告跟着回家
                 p._lastWorld = '';
               }
+
+              // ② 之二：清场做完，才写这一轮抽到的剧情字段。
+              // 顺序反了就会出现「抽到了又被自己清掉」，而且是清成占位值，下一轮模型照抄，永远补不回来。
+              applyStoryFields(p, o);
 
               // ③ 气运进度：逐段增量，每条各自限幅 ±3，再累加
               let cur = parseInt(p.mainQuestProgress, 10);
@@ -1932,7 +2000,7 @@
                   }, [])
                   .slice(0, 8);
 
-                // 万人迷光环：每个可攻略的人第一次露面，好感直接 +20，一个人一辈子只加一次。
+                // 万人迷光环：除伪主角外，每个人第一次露面，好感直接 +20，一个人一辈子只加一次。
                 // 用 npc 自己的 _halo 记，出副本再进来不会重算。
                 try {
                   const haloOn = !!(appState.flags && appState.flags.halo && appState.flags.haloOn !== false);
@@ -1940,8 +2008,6 @@
                     let _haloWho = 0;
                     p.npcList.forEach(function (n) {
                       if (!n || !n.name || n._halo) return;
-                      const rm = String(n.romance || '');
-                      if (rm.indexOf('不可攻略') >= 0 || rm.indexOf('可攻略') < 0) return;
                       if (String(n.tag || '').indexOf('伪主角') >= 0) return;
                       const cur = parseInt(n.affinity, 10) || 0;
                       n.affinity = String(Math.min(100, cur + 20));
@@ -1952,14 +2018,13 @@
                   }
                 } catch (e) {}
 
-                // 册子上新添了能攻略的人：这一轮让 001 念一句，不用玩家自己去翻册子
+                // 册子上新添了人：这一轮让 001 念一句，不用玩家自己去翻册子
                 try {
                   // 每轮重算：这轮没有新人就不再挂这句
                   p._likedNew = [];
                   const _fresh = p.npcList.filter(function (n) {
                     if (!n || !n.name || _oldNames[n.name]) return false;
-                    const rm = String(n.romance || '');
-                    return rm.indexOf('可攻略') >= 0 && rm.indexOf('不可攻略') < 0;
+                    return String(n.tag || '').indexOf('伪主角') < 0;
                   });
                   if (_fresh.length) {
                     p._likedNew = _fresh.slice(0, 3).map(function (n) {
@@ -1974,8 +2039,7 @@
                 let _likeGain = 0, _likeWho = '';
                 p.npcList.forEach(function (n) {
                   if (!n || !n.name) return;
-                  const _rm = String(n.romance || '');
-                  if (_rm.indexOf('不可攻略') >= 0 || _rm.indexOf('可攻略') < 0) { appState.affinityShown[n.name] = 0; return; }
+                  if (String(n.tag || '').indexOf('伪主角') >= 0) { appState.affinityShown[n.name] = 0; return; }
                   let cur = parseInt(n.affinity, 10);
                   if (isNaN(cur)) cur = 0;
                   cur = Math.max(0, Math.min(100, cur));
@@ -1997,7 +2061,7 @@
               // ⑨ 001 的性格与一句吐槽
               if (o.sys && typeof o.sys === 'object') {
                 p.sys = Object.assign({ code: '001', persona: '毒舌' }, p.sys || {});
-                if (o.sys.persona) p.sys.persona = String(o.sys.persona).trim();
+                if (o.sys.persona && !p.sys.personaLocked) p.sys.persona = String(o.sys.persona).trim();
                 delete p.sys.score; delete p.sys.violation;
                 if (o.sys.sysLine !== undefined && o.sys.sysLine !== null) {
                   const _sl = String(o.sys.sysLine).trim().slice(0, 120);
@@ -2021,6 +2085,15 @@
             } catch (e) {
               // 任何一处炸了都整块回滚，避免「写了一半 + 下轮重试又加一遍」
               try { appState.player = JSON.parse(backup); } catch (e2) {}
+              try {
+                const a = JSON.parse(backupAux);
+                appState.affinityPaid = a.paid;
+                appState.affinityShown = a.shown;
+                appState.loreAt = a.loreAt;
+                appState.cleared = a.cleared;
+                appState.choices = a.choices;
+                appState.sysLineAt = a.sysLineAt;
+              } catch (e3) {}
               throw e;
             }
           }
@@ -2074,6 +2147,9 @@
                       Object.assign(pp, _obj);
                       if (hit.paid) appState.affinityPaid = JSON.parse(hit.paid);
                       if (hit.shown) appState.affinityShown = JSON.parse(hit.shown);
+                      if (hit.loreAt) appState.loreAt = JSON.parse(hit.loreAt);
+                      if (hit.cleared) appState.cleared = JSON.parse(hit.cleared);
+                      if (hit.choices) appState.choices = JSON.parse(hit.choices);
                       s.lastIdx = Math.max(Number(s.lastIdx) || 0, _idx);
                       saveState();
                       try { renderAllViews(); } catch (e) {}
@@ -2101,6 +2177,9 @@
                       Object.assign(pp, obj);
                       if (_raw && _raw.paid) appState.affinityPaid = JSON.parse(JSON.stringify(_raw.paid));
                       if (_raw && _raw.shown) appState.affinityShown = JSON.parse(JSON.stringify(_raw.shown));
+                      if (_raw && _raw.loreAt) appState.loreAt = JSON.parse(JSON.stringify(_raw.loreAt));
+                      if (_raw && _raw.cleared) appState.cleared = JSON.parse(JSON.stringify(_raw.cleared));
+                      if (_raw && _raw.choices) appState.choices = JSON.parse(JSON.stringify(_raw.choices));
                       _rolled = true;
                       saveState();
                       try { renderAllViews(); } catch (e) {}
@@ -2255,7 +2334,7 @@
               try {
                 const _ln = Array.isArray(p._likedNew) ? p._likedNew : [];
                 if (_ln.length) {
-                  txt += '【播报】001 这一轮开口念一句：检测到可攻略人物' + _ln.join('、') + '。一句就够，念完接着演。\n';
+                  txt += '【播报】001 这一轮开口念一句：检测到人物' + _ln.join('、') + '。一句就够，念完接着演。\n';
                 }
               } catch (e) {}
               if (lore.world) txt += '世界：' + lore.world + '\n';
@@ -2265,14 +2344,11 @@
                 txt += '场域：' + lore.zones.join('、') + '\n';
               }
               // 位次定级：{{char}} 的剧情权重绝对禁止高于原主角
-              txt += '\n【人物位次】所有有可攻略标签的角色权重是相同的。{{char}} 的剧情权重绝对禁止高于原主角，一轮里谁有戏谁占场，不自动给 {{char}} 留位置，禁止默认 {{char}} 一定出场。伪主角是被压的那个人，不是攻略对象，也不跟他发展关系。\n';
+              txt += '\n【人物位次】册子上的人彼此同权。{{char}} 的剧情权重绝对禁止高于原主角，一轮里谁有戏谁占场，不自动给 {{char}} 留位置，禁止默认 {{char}} 一定出场。伪主角是被压的那个人，不跟他发展关系。\n';
               txt += '【出场】默认缺席，不默认在场。一个人出不出现，只看三件事：他这会儿有没有自己的事要办（一件具体的事，不是「他在场」）、这件事跟本轮正在发生的事有没有直接关系、他知不知道这边出了事。一条不满足就不写他。不给比例、不给轮次，允许连续很多轮没有某个人，也允许某一轮突然挤满人。册子上写着「在场」，只说明上一段他在，这一轮写不写他得重新判；{{char}} 连着几轮不出场是正常状态，不是漏写。\n';
               const _line = function (n) {
                 const tg = String(n.tag || '');
-                const _r = String(n.romance || '');
-                const lv = (tg.indexOf('伪') >= 0)
-                  ? '主线要压的人'
-                  : (_r.indexOf('不可攻略') >= 0 ? '不可攻略，可交好' : '可攻略，与在场诸位同权');
+                const lv = (tg.indexOf('伪') >= 0) ? '主线要压的人' : '与在场诸位同权';
                 const bits = [tg, lv, n.role, n.state, n.location].filter(Boolean).join('｜');
                 return '人物 ' + (n.name || '') + '：' + bits + (n.note ? '｜' + n.note : '') +
                   (n.persona ? '｜脾性 ' + n.persona : '') +
@@ -2281,16 +2357,14 @@
                   (n.plan ? '｜接下来 ' + n.plan : '') +
                   (n.secret ? '｜暗处 ' + n.secret : '');
               };
-              const _top = [], _fake = [], _side = [];
+              const _top = [], _fake = [];
               people.slice(0, 8).forEach(function (n) {
                 const tg = String(n.tag || '');
                 if (tg.indexOf('伪') >= 0) _fake.push(n);
-                else if (tg.indexOf('原主角') >= 0 || tg.indexOf('char') >= 0 || tg.indexOf('搭档') >= 0) _top.push(n);
-                else _side.push(n);
+                else _top.push(n);
               });
-              if (_top.length) txt += '\n【主线人物·可攻略，彼此同权】\n' + _top.map(_line).join('\n') + '\n';
-              if (_fake.length) txt += '\n【伪主角·主线要压的人，不可攻略也不可交好】\n' + _fake.map(_line).join('\n') + '\n';
-              if (_side.length) txt += '\n【配角·可攻略或可交好，与主线人物同权】\n' + _side.map(_line).join('\n') + '\n';
+              if (_top.length) txt += '\n【人物·彼此同权】\n' + _top.map(_line).join('\n') + '\n';
+              if (_fake.length) txt += '\n【伪主角·主线要压的人】\n' + _fake.map(_line).join('\n') + '\n';
               txt += '这些人的脾性、目标与立场已经定下，各自在推进自己的事，不因 {{user}} 出现而改变，也不会因为被看穿就变蠢。';
               txt += '「接下来」是他自己的日程，按它推进，不必等玩家登门；「暗处」只能靠细节暗示，不许说破，也不许让他自己讲出来。';
               th.injectPrompt({
@@ -4287,6 +4361,9 @@
             p.sale = [];
             p.qseq = 0;
             p.npcList = [];
+            // 好感显示值按名字缓存，跨副本不清的话，新世界里同名的另一个人会先显示上一个世界的
+            // 好感数，直到本轮结算把它覆盖掉。册子清了，这份缓存也得跟着清。
+            try { appState.affinityShown = {}; } catch (e) {}
             // 世界概述不清空：按世界名分档存着，回到哪个世界就显示哪个，
             // 否则首页永远是「未建立」，玩家看不出自己现在人在哪。
             try {
@@ -4294,6 +4371,14 @@
               p.lore = _bk[opts.toWorld || '__home'] || {};
             } catch (e) { p.lore = {}; }
             p.limitedItems = [];
+            // 场景与马甲属于上一个世界的残留：不清就会在新副本第一轮继续显示上个世界的地点、
+            // 上个世界的名字，模型读到还以为自己还在那边。清了之后等本轮抽取写入。
+            p.scene = '';
+            p.npcs = '无';
+            p.userMask = '';
+            p.charMask = '';
+            p.userMaskTitle = '';
+            p.charMaskTitle = '';
             p.mainQuestProgress = '0';
             p.mainQuestReward = '0/100';
             p.mainQuestRewarded = false;
@@ -4301,10 +4386,12 @@
             p.sp = '100';
             p.cond = '正常';
             p.date = '';
-            p.desire = '未明';
+            // 一律存空，不存「未明 / 暂无主线」：占位值一旦落进档案，就会被当成真数据喂回给模型，
+            // 模型照抄占位值，这个字段从此再也填不上。显示层自己有兜底。
+            p.desire = '';
             if (opts.resetQuestText) {
-              p.mainQuestTitle = '暂无主线';
-              p.mainQuestDesc = '开启副本后由系统 001 下发';
+              p.mainQuestTitle = '';
+              p.mainQuestDesc = '';
             }
             appState.choices = [];
             try { uninjectLore(); } catch (e) {}
@@ -4990,8 +5077,8 @@
             updateCompassPreview();
 
             // 委托
-            setTxt('st-wh-q-main-title', p.mainQuestTitle);
-            setTxt('st-wh-q-main-desc', p.mainQuestDesc);
+            setTxt('st-wh-q-main-title', p.mainQuestTitle || '暂无主线');
+            setTxt('st-wh-q-main-desc', p.mainQuestDesc || '开启副本后自动下发');
             const _mq = Math.max(0, Math.min(100, parseInt(p.mainQuestProgress, 10) || 0));
             setTxt('st-wh-q-main-reward', _mq + '/100');
             const _mqf = hostDoc.getElementById('st-wh-main-fill');
@@ -5118,7 +5205,7 @@
                 const lockTip = hostDoc.getElementById('st-wh-npc-lock-tip');
                 if (lockTip) lockTip.style.display = gpsOn ? 'none' : 'block';
 
-                // 排序：伪主角永远第一，然后原主角、char、重要配角，最后看在场
+                // 排序：伪主角永远第一，然后原主角、char，最后看在场
                 const rankOf = function (n) {
                   const t = String(n.tag || '');
                   if (t.indexOf('伪') >= 0) return 0;
@@ -5126,10 +5213,9 @@
                   if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) return 2;
                   return 3;
                 };
-                // 注意「不可攻略」里也含有「可攻略」三个字，必须先排除掉，否则小白花也会长出好感条
-                const isRomance = function (n) {
-                  const r = String(n.romance || '');
-                  return r.indexOf('不可攻略') < 0 && r.indexOf('可攻略') >= 0;
+                // 只有伪主角没有好感条：他是要被压下去的人。其余人一律有好感条，不再分档。
+                const hasAff = function (n) {
+                  return String(n.tag || '').indexOf('伪') < 0;
                 };
                 const affOf = function (n) {
                   const shown = appState.affinityShown && appState.affinityShown[n.name];
@@ -5149,12 +5235,10 @@
                   if (t.indexOf('伪') >= 0) h += '<span class="st-wh-tagbadge fake">⚠ 伪气运之子</span>';
                   else if (t.indexOf('原主角') >= 0) h += '<span class="st-wh-tagbadge orig">原主角</span>';
                   else if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) h += '<span class="st-wh-tagbadge ch">搭档</span>';
-                  else if (t.indexOf('重要配角') >= 0 || t.indexOf('可攻略配角') >= 0) h += '<span class="st-wh-tagbadge side" style="opacity:.68;">重要配角</span>';
-                  if (isRomance(n)) h += '<span class="st-wh-tagbadge like">💗 可攻略</span>';
                   return h;
                 };
                 const affHtml = function (n) {
-                  if (!isRomance(n)) return '';
+                  if (!hasAff(n)) return '';
                   const v = affOf(n);
                   return '<div class="st-wh-aff">' +
                     '<div class="st-wh-aff-bar"><i style="width:' + v + '%;"></i></div>' +
@@ -5197,7 +5281,7 @@
                     : ('<div class="st-wh-npc-foot"><div class="st-wh-npc-loc">📍 ??? ' +
                         '<span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(st) + '</span>' +
                         ' <span style="color:var(--wh-brown-mid);">· 方位与动向未解锁</span></div></div>');
-                  return '<details class="st-wh-npc-card2' + (isFake ? ' isfake' : '') + (isRomance(n) ? ' islike' : '') + (gone ? ' gone' : '') + '" id="st-wh-npc-' + i2 + '">' +
+                  return '<details class="st-wh-npc-card2' + (isFake ? ' isfake' : '') + (hasAff(n) ? ' islike' : '') + (gone ? ' gone' : '') + '" id="st-wh-npc-' + i2 + '">' +
                     '<summary>' +
                       '<button type="button" class="st-wh-npc-ava" data-ava="' + esc(n.name || '') + '" title="点一下换头像">' + avaInner + '</button>' +
                       '<div class="st-wh-npc-smain">' +
@@ -5241,7 +5325,7 @@
                       const av = (appState.avatars && appState.avatars[n.name]) || '';
                       const inner = av ? (/^https?:|^data:/.test(av) ? '<img src="' + esc(av) + '" alt="" />' : esc(av)) : esc(String(n.name || '?').slice(0, 1));
                       const t = String(n.tag || '');
-                      const cls = (t.indexOf('伪') >= 0 ? ' isfake' : '') + (isRomance(n) ? ' islike' : '') + (goneRe.test(String(n.state || '')) ? ' gone' : '');
+                      const cls = (t.indexOf('伪') >= 0 ? ' isfake' : '') + (hasAff(n) ? ' islike' : '') + (goneRe.test(String(n.state || '')) ? ' gone' : '');
                       return '<button type="button" class="st-wh-zdot' + cls + '" data-jump="' + idx + '" title="' + esc(n.name || '') + '">' + inner +
                         '<span class="st-wh-zdot-name">' + esc(String(n.name || '').slice(0, 4)) + '</span></button>';
                     };
@@ -5267,7 +5351,7 @@
                       if (others.length > 3) h += '<span class="st-wh-zone-more">+' + (others.length - 3) + '</span>';
                       h += '</div></div>';
                     }
-                    h += '</div><div class="st-wh-hint" style="text-align:left;font-size:11px;">红圈是伪气运之子，金圈是可攻略。点一个人看他的卡片。</div>';
+                    h += '</div><div class="st-wh-hint" style="text-align:left;font-size:11px;">红圈是伪气运之子，金圈是他在册子上。点一个人看他的卡片。</div>';
                     mapBox.innerHTML = h;
                     mapBox.querySelectorAll('[data-jump]').forEach(function (b) {
                       b.onclick = function () {
@@ -5465,7 +5549,7 @@
               personaList.querySelectorAll('[data-persona]').forEach(function (btn) {
                 btn.onclick = function () {
                   const nextPersona = btn.getAttribute('data-persona');
-                  p.sys = Object.assign({}, p.sys || {}, { code: '001', persona: nextPersona });
+                  p.sys = Object.assign({}, p.sys || {}, { code: '001', persona: nextPersona, personaLocked: 1 });
                   try { injectPersona(); } catch (e) {}
                   saveState();
                   renderAllViews();
@@ -5509,7 +5593,7 @@
             lines.push('身份：' + (p.userMask || '未知'));
             lines.push('场景：' + (p.scene || '—'));
             lines.push('第 ' + (p.round || 0) + ' 轮');
-            if (p.mainQuestTitle && p.mainQuestTitle !== '暂无主线') lines.push('主线：' + p.mainQuestTitle + '（气运 ' + (p.mainQuestProgress || 0) + '/100）');
+            if (!isPlaceholder(p.mainQuestTitle)) lines.push('主线：' + p.mainQuestTitle + '（气运 ' + (p.mainQuestProgress || 0) + '/100）');
             if (subs.length) lines.push('手头支线：' + subs.map(function (x) { return x.desc; }).join('；'));
             const npcs = (p.npcList || []).slice(0, 4).map(function (n) { return n.name + '(' + (n.role || '') + ')'; });
             if (npcs.length) lines.push('相关人物：' + npcs.join('、'));
