@@ -127,6 +127,7 @@
             },
             player: defaultPlayer(),
             avatars: {},
+              frames: {},
             flags: { bound: false },
             pending: [],
             choices: [],
@@ -314,6 +315,7 @@
               }
               if (p.flags) out.flags = Object.assign({ bound: false }, p.flags);
               if (p.avatars && typeof p.avatars === 'object') out.avatars = Object.assign({}, p.avatars);
+              if (p.frames && typeof p.frames === 'object') out.frames = Object.assign({}, p.frames);
               if (Array.isArray(p.pending)) out.pending = p.pending.slice(0, 24);
               if (p.forum && typeof p.forum === 'object') out.forum = Object.assign({ posts: [], buzz: 0 }, p.forum);
               if (Array.isArray(p.roster) && p.roster.length) out.roster = p.roster;
@@ -325,6 +327,7 @@
               if (p.special && typeof p.special === 'object') out.special = Object.assign({}, p.special);
             }
             if (!out.avatars || typeof out.avatars !== 'object') out.avatars = {};
+            if (!out.frames || typeof out.frames !== 'object') out.frames = {};
             if (!out.flags || typeof out.flags !== 'object') out.flags = { bound: false };
             // 老存档里的占位道具改名成真礼包
             try {
@@ -372,6 +375,15 @@
             let ms = n * 60000;
             if (unit === '小时' || unit === '时') ms = n * 3600000;
             if (unit === '天') ms = n * 86400000;
+            // 优先按世界时间算：上架时记下那一刻的正文日期，正文的日期一往前走，倒计时才跟着走
+            const w0 = Number((item && item.bornWorld) || 0);
+            let w1 = Number(appState._worldNow || 0);
+            if (!w1) {
+              w1 = worldStamp(appState.player && appState.player.date);
+              if (w1) appState._worldNow = w1;
+            }
+            if (w0 && w1) return w0 + ms - w1;
+            // 正文里一直读不出日期，才退回现实时间，别让货永远不过期
             const born = Number((item && item.bornAt) || 0);
             if (!born) return ms;
             return born + ms - Date.now();
@@ -379,6 +391,25 @@
           function saleExpired(item) {
             const left = saleLeftMs(item);
             return left !== null && left <= 0;
+          }
+          // 倒计时按真实时间往下走，不念商品上架时写死的那句话
+          function saleLabel(item) {
+            const left = saleLeftMs(item);
+            if (left === null) return String((item && item.expire) || '不限');
+            if (left <= 0) return '已下架';
+            const d = Math.floor(left / 86400000);
+            const h = Math.floor((left % 86400000) / 3600000);
+            const m = Math.floor((left % 3600000) / 60000);
+            if (d > 0) return '剩余 ' + d + ' 天' + (h ? ' ' + h + ' 小时' : '');
+            if (h > 0) return '剩余 ' + h + ' 小时' + (m ? ' ' + m + ' 分' : '');
+            return '剩余 ' + Math.max(1, m) + ' 分钟';
+          }
+          // 到期的货直接从架上撤掉，腾出来的位置留给下一批
+          function purgeExpiredSale(p) {
+            if (!p || !Array.isArray(p.sale) || !p.sale.length) return false;
+            const before = p.sale.length;
+            p.sale = p.sale.filter(function (x) { return x && x.name && !saleExpired(x); });
+            return p.sale.length !== before;
           }
 
           function coinsNum(v) {
@@ -414,6 +445,8 @@
             appState.flags[flagKey] = true;
             // 买断的东西到手就是默认戴上的，玩家嫌晃眼可以点掉
             if (item.once) appState.flags[flagKey + 'On'] = true;
+            // 光环买下来就是一副头像框，到手直接挂上
+            if (flagKey === 'halo') setFrameOf('__me__', 'halo');
             // 买道具/解锁是面板本地记账，正文里没有戏可演，绝不进后台注入
             saveState();
             renderAllViews();
@@ -825,6 +858,7 @@
               player: appState.player,
               flags: appState.flags,
               avatars: appState.avatars || {},
+              frames: appState.frames || {},
               pending: appState.pending || [],
               forum: appState.forum || { posts: [], buzz: 0 },
               roster: Array.isArray(appState.roster) ? appState.roster : undefined,
@@ -1205,6 +1239,63 @@
             return '';
           }
 
+          // 把正文里的世界时间读成一个时间戳，限时货的倒计时挂在这上面走。
+          // 现实里过多久跟副本没关系：一轮正文只给一个时刻，世界时间没往前走，倒计时就不动。
+          function parseWorldTime(s) {
+            const t = String(s || '');
+            const d = t.match(/(\d{4})\s*[年\-\/.]\s*(\d{1,2})\s*[月\-\/.]\s*(\d{1,2})\s*[日号]?/);
+            if (!d) return 0;
+            let hh = -1, mm = 0;
+            const tm = t.match(/(\d{1,2})\s*[:：]\s*(\d{2})/);
+            if (tm) { hh = Number(tm[1]); mm = Number(tm[2]); }
+            if (hh < 0) {
+              if (/凌晨/.test(t)) hh = 3;
+              else if (/清晨|早晨|早上|上午/.test(t)) hh = 8;
+              else if (/中午|正午/.test(t)) hh = 12;
+              else if (/午后|下午/.test(t)) hh = 15;
+              else if (/傍晚|黄昏/.test(t)) hh = 18;
+              else if (/晚上|夜里|夜晚|深夜/.test(t)) hh = 21;
+              else hh = 0;
+            }
+            const v = new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3]), hh, mm, 0, 0).getTime();
+            return isNaN(v) ? 0 : v;
+          }
+
+          // 「三」「十七」这种写法也要能读成数
+          function cn2num(s) {
+            const map = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+            const t = String(s || '');
+            if (!t) return NaN;
+            if (t.length === 1) return map[t] === undefined ? NaN : map[t];
+            if (t[0] === '十') return 10 + (map[t[1]] || 0);
+            if (t[1] === '十') return (map[t[0]] || 0) * 10 + (map[t[2]] || 0);
+            return NaN;
+          }
+
+          // 正文只写「第 N 天」「第三天」的时候也能算：按天累加，时段算当天的几点
+          function parseWorldTimeRel(s) {
+            const t = String(s || '');
+            let dn = t.match(/第\s*(\d+)\s*[日天]/);
+            let dayN = dn ? Number(dn[1]) : NaN;
+            if (isNaN(dayN)) {
+              const dz = t.match(/第\s*([一二三四五六七八九十]{1,3})\s*[日天]/);
+              if (dz) dayN = cn2num(dz[1]);
+            }
+            if (isNaN(dayN)) return 0;
+            const base = dayN * 86400000;
+            let hh = 0, mm = 0;
+            const tm = t.match(/(\d{1,2})\s*[:：]\s*(\d{2})/);
+            if (tm) { hh = Number(tm[1]); mm = Number(tm[2]); }
+            else if (/凌晨/.test(t)) hh = 3;
+            else if (/清晨|早晨|早上|上午/.test(t)) hh = 8;
+            else if (/中午|正午/.test(t)) hh = 12;
+            else if (/午后|下午/.test(t)) hh = 15;
+            else if (/傍晚|黄昏/.test(t)) hh = 18;
+            else if (/晚上|夜里|夜晚|深夜/.test(t)) hh = 21;
+            return base + hh * 3600000 + mm * 60000;
+          }
+          function worldStamp(s) { return parseWorldTime(s) || parseWorldTimeRel(s) || 0; }
+
           // 正文指纹：只认内容，不认楼层。
           // 楼层号会被摘要插件收走、被删楼、被重排，靠它判断「这段抽过没有」迟早失效；
           // 只要这段字还在桌面上，指纹就认得出是同一段。
@@ -1514,6 +1605,8 @@
                 choices: appState.choices || []
               });
             } catch (e) {}
+            // 抽之前先把过期的货撤掉：喂给模型的货架快照是干净的，它才知道空了几格、该不该补
+            try { if (purgeExpiredSale(p)) saveState(); } catch (e) {}
             const last = JSON.stringify({
               status: p.status, world: p.world, mode: p.mode, relation: p.relation,
               scene: p.scene, npcs: p.npcs, userMask: p.userMask, charMask: p.charMask,
@@ -1568,6 +1661,8 @@
               }
               if (_dh && _dh !== String(p.date || '')) {
                 p.date = _dh;
+                const _w = worldStamp(_dh);
+                if (_w) appState._worldNow = _w;
                 try { saveState(); } catch (e) {}
               }
             } catch (e) {}
@@ -1595,6 +1690,12 @@
               'affinity 是好感 0~100，只有伪主角不给，其余人都要给。第一次照面最多给到 10；涨一分都要有正文里指得出来的具体举动，没实质进展就原样照抄上一次，绝不许因为聊了几句、给个好脸就跳到 50 以上。' +
               'zone 填他此刻所在的场域，必须从 lore.zones 里挑一个，挑不到就按最接近的填。' +
               'sys.sysLine 是 001 看到这一轮最想吐槽的一句话，30 字内，可以阴阳、可以刻薄，不许是夸奖，不许解释剧情，凑不出就留空。' +
+              'sale 是「皮埃尔跨界杂货铺」的限时货：这里只卖眼下这个世界里真能拿出来卖的东西，现代都市别卖修真的药丸，修真界也别出现手机和外卖。' +
+              '每次推送看这一轮的处境自己编一两件：可以正好解玩家眼下的急，也可以纯粹没用但好玩（好听到不像话的一小段琴音、没什么用但很好吃的东西、漂亮得没道理的小玩意儿）。' +
+              '必须是具体物件配具体效果，名字八个字以内、效果一句话，不许出「系统福利」「万能礼包」「神秘大礼」这种空壳。' +
+              '用处大的卖得贵（1000 以上），寻常小物 100~300，不好归类的 400~900。' +
+              'expire 一律写成「剩余 N 天」，N 只取 1、3、5、7 之一；短期的东西也可以写「剩余 24 小时」。' +
+              '货架上还挂着同样的东西就别重复上；没有合适的就不上，给空数组，别为了凑数硬编。' +
               getCharCardBrief();
 
             const user = '【上一次面板数据】' + last + '\n\n【新增正文，共 ' + segs.length + ' 段】\n' + body +
@@ -1719,7 +1820,11 @@
             // 只认长得像时间的串，其余一律不采信（保留上一次/本地抓到的值）。
             if (o.date !== undefined && o.date !== null) {
               const _cd = String(o.date).trim();
-              if (_cd && looksLikeDate(_cd)) p.date = _cd.slice(0, 40);
+              if (_cd && looksLikeDate(_cd)) {
+                p.date = _cd.slice(0, 40);
+                const _w = worldStamp(p.date);
+                if (_w) appState._worldNow = _w;   // 世界时间往前走，限时货的倒计时才跟着走
+              }
             }
             // 主线标题：一个副本只有一个，首次写下就锁住，之后不许被重抽改名
             if (o.mainQuestTitle !== undefined && o.mainQuestTitle !== null) {
@@ -1918,18 +2023,47 @@
                 p.subs = _act.slice(0, 3).concat(_done).slice(0, 6);
               }
 
-              // ⑥ 限时货：本地优先。等待回包期间买掉的货，不能被旧列表重新上架
-              const saleMovedLocally = snap && JSON.stringify(p.sale || []) !== String(snap.sale);
-              if (!saleMovedLocally && Array.isArray(o.sale) && o.sale.length) {
-                const _oldSale = {};
-                (Array.isArray(p.sale) ? p.sale : []).forEach(function (x) { if (x && x.name) _oldSale[x.name] = x; });
-                p.sale = o.sale.filter(function (x) { return x && x.name; }).map(function (x) {
-                  const prev = _oldSale[x.name];
-                  return Object.assign({}, x, {
-                    // 同名的货沿用第一次上架的时间，否则每次同步都把倒计时重置
-                    bornAt: (prev && prev.bornAt) || Date.now()
-                  });
+              // ⑥ 限时货：只追加，不整表替换。整表替换等于把货架刷成模型这一轮想到的那一两件，
+              // 玩家刚买走一件、或者上一轮还有货没卖完，都会跟着一起被冲掉。
+              if (Array.isArray(o.sale) && o.sale.length) {
+                const _now = Date.now();
+                const _shelf = (Array.isArray(p.sale) ? p.sale : []).filter(function (x) {
+                  return x && x.name && !saleExpired(x);
                 });
+                // 老档的货没有 bornAt，倒计时就永远不会走。缺的就按现在算起。
+                _shelf.forEach(function (x) {
+                  if (!Number(x.bornAt)) x.bornAt = _now;
+                  // 上架这一刻的世界时间：倒计时从这儿开始，按正文里的日期往后走
+                  if (!Number(x.bornWorld)) {
+                    const _w = Number(appState._worldNow || 0) || worldStamp(p.date);
+                    if (_w) x.bornWorld = _w;
+                  }
+                });
+                const _taken = {};
+                _shelf.forEach(function (x) { _taken[x.name] = 1; });
+                o.sale.forEach(function (x) {
+                  if (!x || !x.name) return;
+                  if (_shelf.length >= 6) return;                    // 货架上限六件，满了等旧的过期
+                  const nm = String(x.name).trim().slice(0, 12);
+                  if (!nm || _taken[nm]) return;                     // 同一个副本不挂重名的货
+                  let pr = parseInt(String(x.price === undefined ? '' : x.price).replace(/[^0-9]/g, ''), 10);
+                  if (!pr || isNaN(pr)) pr = 200;
+                  pr = Math.max(50, Math.min(3000, pr));             // 价格夹紧，别让模型卖三万
+                  const ex = String(x.expire || '');
+                  // 时长认不出来就给 6 小时，否则这件货永远不过期，货架再也腾不出位置
+                  const okEx = /剩余?\s*\d+\s*(分钟|分|小时|时|天)/.test(ex) ? ex.slice(0, 20) : '剩余 3 天';
+                  _shelf.push({
+                    name: nm,
+                    price: String(pr),
+                    expire: okEx,
+                    desc: String(x.desc || '').trim().slice(0, 60),
+                    bornAt: _now,
+                    // 记下上架时的世界时间，倒计时按正文的日期走，不按现实分钟走
+                    bornWorld: Number(appState._worldNow || 0) || worldStamp(p.date) || 0
+                  });
+                  _taken[nm] = 1;
+                });
+                p.sale = _shelf;
               }
 
               // ⑦ 世界档案（锁定后不再被覆盖）
@@ -2334,7 +2468,7 @@
               try {
                 const _ln = Array.isArray(p._likedNew) ? p._likedNew : [];
                 if (_ln.length) {
-                  txt += '【播报】001 这一轮开口念一句：检测到人物' + _ln.join('、') + '。一句就够，念完接着演。\n';
+                  txt += '【播报】001 这一轮开口念一句：检测到可攻略人物' + _ln.join('、') + '。一句就够，念完接着演。\n';
                 }
               } catch (e) {}
               if (lore.world) txt += '世界：' + lore.world + '\n';
@@ -3096,6 +3230,14 @@
               .st-wh-av-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
               .st-wh-av-emoji { width: 100%; height: 40px; display: flex; align-items: center; justify-content: center; font-size: 20px; background: var(--wh-surface); border: 1px solid var(--wh-chip-bd); border-radius: 4px; cursor: pointer; padding: 0; font-family: inherit; }
               .st-wh-av-emoji:active { background: var(--wh-chip-bg); }
+              .st-wh-av-emoji.on { outline: 2px solid var(--wh-border); background: var(--wh-chip-bg); }
+              .st-wh-av-sub { margin: 4px 0 6px; font-size: 12px; color: var(--wh-text2); letter-spacing: 1px; }
+              /* 头像框：盖在头像上的一层，不吃点击；同一时刻只挂一个，所以永远不会叠加 */
+              .st-wh-npc-ava, .st-wh-sys-avatar, .st-wh-avatar-box { position: relative; }
+              .st-wh-frame { position: absolute; inset: 0; pointer-events: none; z-index: 3; border-radius: inherit; }
+              .st-wh-frame img { width: 100%; height: 100%; object-fit: fill; display: block; border-radius: inherit; }
+              .st-wh-frame.f-rank1 { border: 2px solid #b8860b; box-shadow: inset 0 0 6px rgba(184,134,11,.5), 0 0 5px rgba(184,134,11,.4); }
+              .st-wh-frame.f-rank2 { border: 2px solid #9aa5b1; box-shadow: inset 0 0 4px rgba(154,165,177,.45); }
               .st-wh-av-row { display: flex; gap: 6px; margin-top: 6px; }
               .st-wh-av-row .st-wh-input { flex: 1 1 auto; min-width: 0; }
               #st-wh-pixel-toast {
@@ -4658,6 +4800,44 @@
             saveState();
           }
 
+          // 头像框：不写死在头像里。按名字存一个框值，同一时刻只挂一个，所以永远不会叠。
+          // 值有三种写法：''（素框）/ 预设 id（halo / rank1 / rank2）/ 一段图片地址（自己画的框图）
+          const FRAME_PRESETS = [
+            { id: '', name: '素框' },
+            { id: 'rank1', name: '榜首·暗金' },
+            { id: 'rank2', name: '前十·银线' }
+          ];
+
+          function frameOf(name) {
+            const n = String(name || '');
+            const m = appState.frames || {};
+            // 记过就给记的值（'none' 表示明确选了素框），没记过才去翻老存档的光环开关
+            if (Object.prototype.hasOwnProperty.call(m, n)) {
+              const v = String(m[n] || '');
+              return v === 'none' ? '' : v;
+            }
+            if (n === '__me__' && appState.flags && appState.flags.halo && appState.flags.haloOn !== false) return 'halo';
+            return '';
+          }
+
+          // 存 'none' 而不是删键：删了就会被老存档的光环默认值顶回来，玩家点「素框」也不生效
+          function setFrameOf(name, v) {
+            if (!name) return;
+            if (!appState.frames) appState.frames = {};
+            appState.frames[String(name)] = v || 'none';
+            saveState();
+          }
+
+          // 框是盖在头像上的一层，不吃点击。金流云那款是老样式，留在 is-halo 里，这里不重复挂。
+          function frameHtml(name) {
+            const f = frameOf(name);
+            if (!f || f === 'halo') return '';
+            if (/^https?:|^data:/i.test(f)) {
+              return '<i class="st-wh-frame"><img src="' + esc(f) + '" alt="" /></i>';
+            }
+            return '<i class="st-wh-frame f-' + esc(String(f).replace(/[^a-z0-9_-]/gi, '')) + '"></i>';
+          }
+
           function closeAvatarPicker() {
             const old = hostDoc.getElementById('st-wh-av-layer');
             if (old && old.parentNode) old.parentNode.removeChild(old);
@@ -4682,6 +4862,19 @@
                   '<label class="st-wh-mini-btn amber" style="flex:1;text-align:center;">上传图片<input type="file" id="st-wh-av-file" accept="image/*" style="display:none;" /></label>' +
                   '<button type="button" class="st-wh-mini-btn gray" id="st-wh-av-clear">恢复首字</button>' +
                   '<button type="button" class="st-wh-mini-btn" id="st-wh-av-cancel">取消</button>' +
+                '</div>' +
+                '<div class="st-wh-av-sub">头像框</div>' +
+                '<div class="st-wh-av-grid" id="st-wh-av-frames">' +
+                  (appState.flags && appState.flags.halo
+                    ? '<button type="button" class="st-wh-av-emoji' + (frameOf(name) === 'halo' ? ' on' : '') + '" data-f="halo" title="万人迷·金流云">✦</button>'
+                    : '') +
+                  FRAME_PRESETS.map(function (f) {
+                    const on = frameOf(name) === f.id;
+                    return '<button type="button" class="st-wh-av-emoji' + (on ? ' on' : '') + '" data-f="' + f.id + '" title="' + esc(f.name) + '">' +
+                      (f.id ? '▣' : '□') + '</button>';
+                  }).join('') +
+                  (frameOf(name) && frameOf(name) !== 'halo' && /^https?:|^data:/i.test(frameOf(name)) ? '<button type="button" class="st-wh-av-emoji on" data-f="__keep" title="当前：自绘框">🖼</button>' : '') +
+                  '<label class="st-wh-av-emoji" title="上传一张框图（正方形、中间留空）">＋<input type="file" id="st-wh-av-framefile" accept="image/*" style="display:none;" /></label>' +
                 '</div>' +
               '</div>';
             hostDoc.body.appendChild(layer);
@@ -4710,6 +4903,41 @@
               renderAllViews();
             };
             layer.querySelector('#st-wh-av-cancel').onclick = closeAvatarPicker;
+            // 选框：直接落到这个人头上，不动头像本身
+            layer.querySelectorAll('[data-f]').forEach(function (b) {
+              b.onclick = function () {
+                const fv = b.getAttribute('data-f');
+                if (fv === '__keep') return;
+                setFrameOf(name, fv);
+                layer.querySelectorAll('[data-f]').forEach(function (x) { x.classList.toggle('on', x === b); });
+                try { renderAllViews(); } catch (e) {}
+                showToast(fv ? '✅ 头像框已换' : '✅ 已换回素框');
+              };
+            });
+            const frameFile = layer.querySelector('#st-wh-av-framefile');
+            if (frameFile) frameFile.onchange = function (e) {
+              const file = e.target.files && e.target.files[0];
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = function () {
+                const img = new Image();
+                img.onload = function () {
+                  // 框图要留边，缩太狠会糊；128 足够，再大 localStorage 顶不住
+                  const size = 128;
+                  const canvas = hostDoc.createElement('canvas');
+                  canvas.width = size; canvas.height = size;
+                  const ctx = canvas.getContext('2d');
+                  ctx.drawImage(img, 0, 0, size, size);
+                  setFrameOf(name, canvas.toDataURL('image/png'));
+                  closeAvatarPicker();
+                  renderAllViews();
+                  showToast('✅ 自绘头像框已装上');
+                };
+                img.onerror = function () { showToast('⚠️ 图片读取失败'); };
+                img.src = reader.result;
+              };
+              reader.readAsDataURL(file);
+            };
             layer.querySelector('#st-wh-av-file').onchange = function (e) {
               const file = e.target.files && e.target.files[0];
               if (!file) return;
@@ -4792,7 +5020,7 @@
               } else {
                 avBox.textContent = av;
               }
-              const haloOn = !!(appState.flags && appState.flags.halo && appState.flags.haloOn !== false);
+              const haloOn = frameOf('__me__') === 'halo';
               avBox.classList.toggle('is-halo', haloOn);
               avBox.title = haloOn ? '点击更换头像（万人迷光环已佩戴）' : '点击更换头像';
             }
@@ -5235,6 +5463,8 @@
                   if (t.indexOf('伪') >= 0) h += '<span class="st-wh-tagbadge fake">⚠ 伪气运之子</span>';
                   else if (t.indexOf('原主角') >= 0) h += '<span class="st-wh-tagbadge orig">原主角</span>';
                   else if (t.indexOf('char') >= 0 || t.indexOf('搭档') >= 0) h += '<span class="st-wh-tagbadge ch">搭档</span>';
+                  // 可攻略是乙女向的前提，人人都有；只有伪主角没有，他是要被压下去的那个。
+                  if (String(t).indexOf('伪') < 0) h += '<span class="st-wh-tagbadge like">💗 可攻略</span>';
                   return h;
                 };
                 const affHtml = function (n) {
@@ -5283,7 +5513,7 @@
                         ' <span style="color:var(--wh-brown-mid);">· 方位与动向未解锁</span></div></div>');
                   return '<details class="st-wh-npc-card2' + (isFake ? ' isfake' : '') + (hasAff(n) ? ' islike' : '') + (gone ? ' gone' : '') + '" id="st-wh-npc-' + i2 + '">' +
                     '<summary>' +
-                      '<button type="button" class="st-wh-npc-ava" data-ava="' + esc(n.name || '') + '" title="点一下换头像">' + avaInner + '</button>' +
+                      '<button type="button" class="st-wh-npc-ava" data-ava="' + esc(n.name || '') + '" title="点一下换头像或头像框">' + avaInner + frameHtml(n.name) + '</button>' +
                       '<div class="st-wh-npc-smain">' +
                         '<div class="st-wh-npc-head">' +
                           '<span class="st-wh-npc-name' + (dead ? ' dead' : '') + '">' + esc(n.name || '未知') + '</span>' +
@@ -5351,7 +5581,7 @@
                       if (others.length > 3) h += '<span class="st-wh-zone-more">+' + (others.length - 3) + '</span>';
                       h += '</div></div>';
                     }
-                    h += '</div><div class="st-wh-hint" style="text-align:left;font-size:11px;">红圈是伪气运之子，金圈是他在册子上。点一个人看他的卡片。</div>';
+                    h += '</div><div class="st-wh-hint" style="text-align:left;font-size:11px;">红圈是伪气运之子，金圈是可攻略。点一个人看他的卡片。</div>';
                     mapBox.innerHTML = h;
                     mapBox.querySelectorAll('[data-jump]').forEach(function (b) {
                       b.onclick = function () {
@@ -5442,6 +5672,8 @@
                   if (!it || !it.once) return;
                   const on = appState.flags[it.once + 'On'] !== false;
                   appState.flags[it.once + 'On'] = !on;
+                  // 光环戴不戴，直接决定你头上挂不挂那个框；换成别的框也不会再叠上去
+                  if (it.once === 'halo') setFrameOf('__me__', on ? '' : 'halo');
                   saveState(); renderAllViews();
                   showToast(on ? ('已取下 ' + it.name) : ('已戴上 ' + it.name));
                 };
@@ -5477,10 +5709,10 @@
                   return '<button type="button" class="st-wh-item-btn" data-sale="' + i + '"' + (gone ? ' style="opacity:.5;"' : '') + '>' +
                     '<strong>⌛ ' + esc(x.name) + '（' + esc(x.price || '?') + '星币）</strong>' +
                     '<span class="tag">' + esc(x.desc || '') + '</span>' +
-                    '<span class="tag">' + (gone ? '已下架' : '剩余上架：' + esc(x.expire || '不限')) + '</span>' +
+                    '<span class="tag">' + (gone ? '已下架' : saleLabel(x)) + '</span>' +
                     '<span class="tag buy-hint">' + (gone ? '过期了' : '点击买进行囊') + '</span></button>';
                 }).join('') + '</div><div class="st-wh-hint" style="margin-top:6px;">限时商品只有上架时间限制，买到手就是你的，不会过期。</div>'
-                : '<div class="st-wh-card" style="color:var(--wh-text2);">当前没有限时上架的商品。刷新面板或推进剧情后可能会出现。</div>';
+                : '<div class="st-wh-card" style="color:var(--wh-text2);">货架空了。再推进一段，皮埃尔会按你眼下的处境补上一两件，也可能只是一样没什么用但很好吃的东西。</div>';
               saleBox.querySelectorAll('[data-sale]').forEach(function (btn) {
                 btn.onclick = function () {
                   const si = Number(btn.getAttribute('data-sale'));
@@ -5537,8 +5769,8 @@
             const sysAva = hostDoc.getElementById('st-wh-sys-avatar');
             if (sysAva) {
               const av = avatarOf('001');
-              if (av && /^https?:|^data:/.test(av)) sysAva.innerHTML = '<img src="' + esc(av) + '" alt="" />';
-              else sysAva.textContent = av || '01';
+              if (av && /^https?:|^data:/.test(av)) sysAva.innerHTML = '<img src="' + esc(av) + '" alt="" />' + frameHtml('001');
+              else sysAva.innerHTML = esc(av || '01') + frameHtml('001');
               sysAva.onclick = function () { openAvatarPicker('001'); };
             }
             const personaList = hostDoc.getElementById('st-wh-persona-list');
@@ -6315,8 +6547,8 @@
 
             if (avatarBox) {
               const av = appState.player.avatar || '';
-              if (av && /^https?:|^data:/.test(av)) avatarBox.innerHTML = '<img src="' + esc(av) + '" alt="" />';
-              else avatarBox.textContent = av || '🧭';
+              if (av && /^https?:|^data:/.test(av)) avatarBox.innerHTML = '<img src="' + esc(av) + '" alt="" />' + frameHtml('__me__');
+              else avatarBox.innerHTML = esc(av || '🧭') + frameHtml('__me__');
               avatarBox.onclick = function () {
                 openAvatarPicker('__me__', function (v) {
                   appState.player.avatar = v || '🧭';
@@ -6802,6 +7034,9 @@
             if (b) b.classList.remove('panel-open');
             // 关闭面板只关面板，不同步、不往输入框塞任何东西（只认手动点「立即同步」）
           }
+
+          // 倒计时挂在世界时间上，现实里过多少分钟都跟副本无关：
+// 正文的日期往前走了，限时货的剩余时间才跟着走，所以不进定时器，跟着每次同步重绘就行。
 
           // ============================================================
           // 12. 启动
