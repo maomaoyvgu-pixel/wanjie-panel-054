@@ -1,5 +1,5 @@
 /* ============================================================
- * 万界快穿系统面板 v0.6.3 —— SillyTavern 扩展版
+ * 万界快穿系统面板 v0.6.6 —— SillyTavern 扩展版
  * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
  * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
  * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '0.6.3';
+          const VER = '0.6.6';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -1406,13 +1406,128 @@
             return out;
           }
 
+          // ==== 按楼层存快照：面板是「正文推出来的状态」，就必须能跟着楼层往回走 ====
+          // 每抽完一楼，把这楼结束时的剧情向字段存一份。删楼之后，取「不超过当前最后一楼」的最近那份覆盖回来，
+          // 就等于面板站回了那个时间点。玩家自己的资产（星币、行囊、头像、头像框、已买的货）不在里面，
+          // 那是玩家在面板上做的事，不该被删楼冲掉。
+          // 存的就是整个人物档：星币、行囊、货架、主线、人物册、世界概述全在里面。
+          // 删楼等于撤销那段时间发生的一切，钱和东西当然也要跟着回去，只退人不退账等于没退。
+          // 跟着一起存的还有几本挂在 appState 上的账（好感付账表、世界概述分档、通关册、选项），
+          // 那些也是按楼累出来的。玩家自己上传的头像与头像框不算账，是素材，不回退。
+
+          function saveFloorSnap(idx) {
+            try {
+              const s = ensureSyncState();
+              const n = Number(idx);
+              if (isNaN(n) || n < 0) return;
+              const box = (s.floorSnap && typeof s.floorSnap === 'object') ? s.floorSnap : (s.floorSnap = {});
+              box[String(n)] = JSON.stringify({
+                p: appState.player,
+                paid: appState.affinityPaid || {},
+                shown: appState.affinityShown || {},
+                loreAt: appState.loreAt || {},
+                cleared: appState.cleared || [],
+                choices: appState.choices || [],
+                forum: appState.forum || null
+              });
+              s._snapFloor = n;
+              const ks = Object.keys(box).map(Number).sort(function (a, b) { return a - b; });
+              while (ks.length > 40) { try { delete box[String(ks.shift())]; } catch (e) {} }
+            } catch (e) {}
+          }
+
+          // 回到「当前最后一楼」对应的那一份。找不到就返回 false，交给后面的名字核验兜底。
+          function restoreToFloor(maxIdx) {
+            try {
+              const s = ensureSyncState();
+              const box = s.floorSnap;
+              if (!box) return false;
+              let best = -1;
+              Object.keys(box).forEach(function (k) {
+                const n = Number(k);
+                if (!isNaN(n) && n <= maxIdx && n > best) best = n;
+              });
+              if (best < 0) return false;
+              if (best === Number(s._snapFloor) && best === Number(s.lastIdx)) return false;
+              const o = JSON.parse(box[String(best)] || 'null');
+              if (!o || !o.p) return false;
+              // 整份换回去：多出来的键也要删掉，不然新增的字段会残留
+              const p = appState.player;
+              try {
+                Object.keys(p).forEach(function (k) { delete p[k]; });
+                Object.assign(p, o.p);
+              } catch (e) { return false; }
+              appState.affinityPaid = o.paid || {};
+              appState.affinityShown = o.shown || {};
+              appState.loreAt = o.loreAt || {};
+              appState.cleared = o.cleared || [];
+              appState.choices = o.choices || [];
+              if (o.forum) appState.forum = o.forum;
+              s._snapFloor = best;
+              s.lastIdx = best;
+              saveState();
+              return true;
+            } catch (e) { return false; }
+          }
+
+          // 面板是逐轮往前累加的，删楼它自己不会往回退。玩家删掉某个人出场的楼层之后，
+          // 那个人还赖在册子上，说的还是已经不存在的剧情。这里补一次核验：
+          // 只有真的删过楼才跑，只认名字全称，名字在当前正文里一句都找不到了才撤下。
+          // 平时不跑——简称、代称满地都是，常驻核验会误伤。
+          function pruneVanishedPeople() {
+            const p = appState.player;
+            if (!Array.isArray(p.npcList) || !p.npcList.length) return 0;
+            let text = '';
+            try {
+              text = chatSegments().map(function (m) { return String(m.text || ''); }).join('\n');
+            } catch (e) { return 0; }
+            if (!text) return 0;
+            const gone = [];
+            p.npcList = p.npcList.filter(function (n) {
+              const nm = String((n && n.name) || '').trim();
+              if (!nm) return false;
+              if (nm.length < 2) return true;
+              if (text.indexOf(nm) >= 0) return true;
+              gone.push(nm);
+              return false;
+            });
+            if (!gone.length) return 0;
+            gone.forEach(function (nm) {
+              try { if (appState.affinityShown) delete appState.affinityShown[nm]; } catch (e) {}
+              try { if (appState.affinityPaid) delete appState.affinityPaid[nm]; } catch (e) {}
+              try { if (appState.avatars) delete appState.avatars[nm]; } catch (e) {}
+              try { if (appState.frames) delete appState.frames[nm]; } catch (e) {}
+            });
+            saveState();
+            try { showToast('检测到删楼，已撤下：' + gone.join('、')); } catch (e) {}
+            return gone.length;
+          }
+
           function collectNewSegments() {
             const s = ensureSyncState();
             const all = chatSegments();
-            // 删过消息会让人数变少，旧游标可能掉到有效范围外；夹回末尾，免得从此再也不抽
+            // 删过消息会让人数变少，旧游标可能掉到有效范围外；夹回末尾，免得从此再也不抽。
+            // 两种删法都要认：删最后一楼（游标跑到末尾之外）、删中间几楼（楼层数变少）。
+            const _cntNow = all.length;
+            let pruned = false;
+            if (typeof s.lastCount === 'number' && _cntNow < s.lastCount) pruned = true;
+            if (all.length && s.lastIdx > all[all.length - 1].idx) pruned = true;
+            s.lastCount = _cntNow;
             if (all.length && s.lastIdx > all[all.length - 1].idx) {
               s.lastIdx = all[all.length - 1].idx;
               saveState();
+            }
+            // 删楼了就当场回滚，别等下一轮：玩家删完立刻刷新，看到的就该是干净的样子。
+            // 先按楼层找最近的一份快照站回去；没有快照可退（老存档）再退到名字核验。
+            if (pruned) {
+              const _mx = all.length ? all[all.length - 1].idx : -1;
+              let _ok = false;
+              if (_mx >= 0) { try { _ok = restoreToFloor(_mx); } catch (e) { _ok = false; } }
+              if (!_ok) { try { pruneVanishedPeople(); } catch (e) {} }
+              else {
+                try { renderAllViews(); } catch (e) {}
+                try { showToast('已回退到第 ' + _mx + ' 楼的面板状态'); } catch (e) {}
+              }
             }
             // 反向的坑：游标是 -1 但指纹库已经有东西，说明状态被重置过。
             // 这时候拿 -1 去比楼层会把全部前情重抽一遍，直接按指纹库的进度夹到末尾
@@ -1446,7 +1561,7 @@
               outSegs = segs.slice(-CAP);
             }
             chatSegments._seenAll = all.length;
-            return { segs: outSegs, lastAll: all.length ? all[all.length - 1].idx : -1, dropped: dropped, visible: all.length };
+            return { segs: outSegs, lastAll: all.length ? all[all.length - 1].idx : -1, dropped: dropped, visible: all.length, pruned: pruned };
           }
 
           function syncWarnSet(state, text) {
@@ -1554,6 +1669,9 @@
             if (!cfg || !cfg.base || !cfg.key || !cfg.model) return Promise.resolve(false);
 
             const got = collectNewSegments();
+            // 手动点刷新/同步时，也按当前正文核验一次册子：玩家删完楼来点这一下，
+            // 就该看到跟眼前正文对得上的册子，而不是等他再删一次才生效。
+            if (opts.manual || opts.force) { try { pruneVanishedPeople(); } catch (e) {} }
             let segs = got.segs;
             if (!segs.length) {
               // 手动点同步却卡在末尾：不是没东西可抽，是游标已经顶到最后一条了。
@@ -1733,6 +1851,8 @@
               }
               applySyncResult(obj, segs, snap, { noDelta: _replayMode });
               s.lastIdx = segs[segs.length - 1].idx;
+              // 这一楼结束时的状态留一份，删楼时好退回来
+              try { saveFloorSnap(s.lastIdx); } catch (e) {}
               if (_playerBefore) {
                 try {
                   const bm = s.beforeSnap && typeof s.beforeSnap === 'object' ? s.beforeSnap : (s.beforeSnap = {});
