@@ -1,5 +1,5 @@
 /* ============================================================
- * 万界快穿系统面板 v0.5.4 —— SillyTavern 扩展版
+ * 万界快穿系统面板 v0.6.3 —— SillyTavern 扩展版
  * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
  * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
  * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '0.5.4';
+          const VER = '0.6.3';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -1135,7 +1135,7 @@
             '"sale":[{"name":"限时商品","price":"价格","expire":"剩余上架时间","desc":"效果"}],' +
             '"bag":["12个格子，空位写空置格"],' +
             '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字","zones":["这个世界的 6~8 个场域名，两个到五个字的词，如书房、庭院、商会、码头、城外"]},' +
-            '"npcList":[{"name":"姓名","tag":"伪主角/原主角/{{char}}，只能是这三个之一，分不清就留空","affinity":"好感 0~100 的整数；伪主角留空，其余人都要填","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
+            '"npcList":[{"name":"姓名","met":"1=已经照过面，0=只闻其名还没见人","tag":"伪主角/原主角/{{char}}，只能是这三个之一，分不清就留空","affinity":"好感 0~100 的整数；伪主角留空，其余人都要填","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
             '"sys":{"persona":"当前性格","sysLine":"001 看到这一轮最想吐槽的一句话，30字内，可以阴阳，可以空"},' +
             '"cleared":[{"world":"结算的副本名","rank":"S/A/B/C","note":"一句话结局","title":"称号"}],' +
             '"choices":[{"act":"此刻能做的具体事，不超过12字","dir":"一句方向，不超过16字"}]' +
@@ -1307,6 +1307,8 @@
             out.name = String(out.name).trim().slice(0, 20);
             delete out.bonds;     // 老存档里残留的牵绊字段，清掉
             delete out.romance;   // 「可攻略 / 不可攻略 / 可交好」这套分档已经取消，字段直接扔掉
+            // met = 是否已经照过面。0 表示档案里有这个人，但玩家还没遇上，面板上只显示占位，不剧透
+            out.met = (String(out.met) === '0' || out.met === 0) ? 0 : 1;
             // 不再按亲属/辈分拦截：册子收谁只看 tag，不看关系
             // tag 只有三个值。其余（配角、可攻略配角、旧档的「重要配角」）一律清空 ——
             // 「重要配角」这个档位由模型自己判，它分不清什么算重要，最后把父辈、管家、路人全标成重要配角。
@@ -1683,10 +1685,14 @@
               '世界全貌按角色卡原设定写，正文没交代的部分以角色卡为准，两边都没有就留空，不许编。' +
               'lore.zones 是这个世界的场域清单，开场那轮给 6~8 个短名（书房、庭院、商会、码头、城外这种），之后没变就原样照抄。' +
               'npcList 只收三种人，多一个都不收：伪主角、原主角、{{char}}。' +
+              'met 是「见过没有」：正文里露了面的写 1；开场那轮把这个世界里本来就有分量、这一局会反复出场的人一并列上，' +
+              '正文还没让他出场的写 0，身份按原作设定填好，等他出场再把 met 改成 1。' +
+              'met=0 的人不写动向、不写秘密、不写此刻在哪，只填名字、定位和身份。' +
               '角色卡里写明的这些人在这一段里露过面就必须收进来，正文只提了一句也不许漏。' +
               '其他人一律不收——管家、父辈、上司、搭档、只露一面的过场人物，哪怕戏份不少也不收。不要为了凑数往里塞人。' +
               'tag 只有三个值：伪主角（气运之子，主线压的就是他）、原主角（原男主原女主）、{{char}}（跟随穿越的那位）。' +
               '分不清是哪一个就留空，留空这个人就不会进册子。宁可漏，不许硬塞一个最近似的。' +
+              '如果这一轮刚进副本，册子上的人只有名字和脾性，身份、场域、所在地一律按新世界重写，不许沿用主世界的公司、职务、城市：那些东西在这个世界不存在。' +
               'affinity 是好感 0~100，只有伪主角不给，其余人都要给。第一次照面最多给到 10；涨一分都要有正文里指得出来的具体举动，没实质进展就原样照抄上一次，绝不许因为聊了几句、给个好脸就跳到 50 以上。' +
               'zone 填他此刻所在的场域，必须从 lore.zones 里挑一个，挑不到就按最接近的填。' +
               'sys.sysLine 是 001 看到这一轮最想吐槽的一句话，30 字内，可以阴阳、可以刻薄，不许是夸奖，不许解释剧情，凑不出就留空。' +
@@ -1913,6 +1919,10 @@
               // 于是新副本首页一直挂着主世界的概述，明明来过一次也读不回自己那一档。
               if (p.inst && !_prevInst) {
                 try { p.lore = (appState.loreAt || {})[_wd] || {}; } catch (e) { p.lore = {}; }
+                // 进了新世界，册子要从零重新认人：上个世界那套名字和身份留着，
+                // 副 API 就会照着旧值回填，邵荆门永远顶着主世界的「明妃集团董事长」。
+                p.npcList = [];
+                try { appState.affinityShown = {}; } catch (e) {}
               }
               p._lastWorld = _wd;
               if (!p.inst && (_prevInst || _prevWorld)) {
@@ -2447,7 +2457,7 @@
                 position: 'in_chat',
                 depth: 0,
                 should_scan: false,
-                content: '【委托风险·内部信息，不得向玩家透露】本次支线的真实风险等级为「' + risk + '」。请据此安排后续遭遇与代价：无事＝多半虚惊一场，顺利推进；小险＝有波折，可能要付出金钱、人情或一点伤；大凶＝极度凶险，随时可能重伤、失去重要之物、暴露身份甚至濒死。风险必须从剧情里自然显形，不许在正文里直接说出等级，也不许提示玩家。'
+                content: '【委托风险·内部信息，不得向玩家透露】本次支线的真实风险等级为「' + risk + '」。请据此安排后续遭遇与代价：无事＝多半虚惊一场，顺利推进；小险＝有波折，可能要付出金钱、人情或一点伤；大凶＝极度凶险，随时可能重伤、失去重要之物、暴露身份甚至濒死。风险要自己从剧情里长出来。'
               });
               return true;
             } catch (e) { return false; }
@@ -2457,18 +2467,43 @@
             try {
               const p = appState.player;
               const lore = p.lore || {};
-              const people = Array.isArray(p.npcList) ? p.npcList : [];
+              // 还没遇上的人不进上下文：写进去等于提前把剧情告诉模型，它会照着去偶遇
+              const people = (Array.isArray(p.npcList) ? p.npcList : []).filter(function (n) {
+                return n && n.name && String(n.met) !== '0';
+              });
               if (!lore.world && !people.length) return false;
               const th = hostWin.TavernHelper || window.TavernHelper;
               if (!th || typeof th.injectPrompt !== 'function') return false;
               let txt = '【本副本恒定设定·每轮照此演绎，不得改动】\n';
-              txt += '【时间】每场戏都写清这个世界自己的日期与时刻，不写「过了一会儿」「天色渐晚」。\n';
-              txt += '【进度】每轮结束报一次气运回收的量，-3 到 +3。拿不出正当理由就不加分，也别长期停在原地不动。\n';
-              txt += '【任务】已接的支线要在后续正文里被推进或提及，不许挂上就忘。\n';
+              // 这几样只存在面板里，正文和世界书里都没有。前楼被隐藏之后主模型手里就只剩这一份，
+              // 所以「哪个副本、什么模式、跟谁什么关系、双方在这个世界叫什么」必须写死在这里。
+              const _cn = String(p.world || '').trim();
+              const _mdRaw = String(p.mode || '').trim();
+              const _rl = String(p.relation || '').trim();
+              // 面板上的「模式A·双人同穿」这类代号是给玩家看的选项名，不是故事里的说法。
+              // 直接塞给模型，它就会在正文里写「我们是模式A双人同穿」。这里换成一句人话。
+              const _mdMap = {
+                '模式A·双人同穿': '两个人都带着原世界的记忆，各自用这个世界的身份行事，可以分开行动再汇合。',
+                '模式B·单人清醒': '你带着原世界的记忆，他是这个世界土生土长的人，有自己的原本生活。',
+                '模式C·双双洗牌': '两个人的旧记忆都被封住，先当这个世界的人活着，到某个节点才会解封。'
+              };
+              const _mdTxt = _mdMap[_mdRaw] || '';
+              if (_cn) txt += '【当前副本】《' + _cn + '》\n';
+              if (_rl) txt += '【你与搭档】在这个世界的关系：' + _rl + '\n';
+              if (_mdTxt) txt += '【你与搭档】' + _mdTxt + '\n';
+              const _me = [], _ta = [];
+              if (p.userMask) _me.push('叫' + p.userMask);
+              if (p.userMaskTitle) _me.push('身份是' + p.userMaskTitle);
+              if (_me.length) txt += '【我】在这个世界' + _me.join('，') + '。\n';
+              if (p.charMask) _ta.push('叫' + p.charMask);
+              if (p.charMaskTitle) _ta.push('身份是' + p.charMaskTitle);
+              if (_ta.length) txt += '【搭档】在这个世界' + _ta.join('，') + '。\n';
+              // 规则不在这里复述：时间、术语、支线、出场、人物位次、播报格式都写在世界书里了，
+              // 同一件事说两遍，模型只会挑一份执行，另一份变成互相打架的指令。这里只放世界书里没有的数据。
               try {
                 const _ln = Array.isArray(p._likedNew) ? p._likedNew : [];
                 if (_ln.length) {
-                  txt += '【播报】001 这一轮开口念一句：检测到可攻略人物' + _ln.join('、') + '。一句就够，念完接着演。\n';
+                  txt += '【播报】新人进册：' + _ln.join('、') + '\n';
                 }
               } catch (e) {}
               if (lore.world) txt += '世界：' + lore.world + '\n';
@@ -2477,13 +2512,9 @@
               if (Array.isArray(lore.zones) && lore.zones.length) {
                 txt += '场域：' + lore.zones.join('、') + '\n';
               }
-              // 位次定级：{{char}} 的剧情权重绝对禁止高于原主角
-              txt += '\n【人物位次】册子上的人彼此同权。{{char}} 的剧情权重绝对禁止高于原主角，一轮里谁有戏谁占场，不自动给 {{char}} 留位置，禁止默认 {{char}} 一定出场。伪主角是被压的那个人，不跟他发展关系。\n';
-              txt += '【出场】默认缺席，不默认在场。一个人出不出现，只看三件事：他这会儿有没有自己的事要办（一件具体的事，不是「他在场」）、这件事跟本轮正在发生的事有没有直接关系、他知不知道这边出了事。一条不满足就不写他。不给比例、不给轮次，允许连续很多轮没有某个人，也允许某一轮突然挤满人。册子上写着「在场」，只说明上一段他在，这一轮写不写他得重新判；{{char}} 连着几轮不出场是正常状态，不是漏写。\n';
+              txt += '\n';
               const _line = function (n) {
-                const tg = String(n.tag || '');
-                const lv = (tg.indexOf('伪') >= 0) ? '主线要压的人' : '与在场诸位同权';
-                const bits = [tg, lv, n.role, n.state, n.location].filter(Boolean).join('｜');
+                const bits = [String(n.tag || ''), n.role, n.state, n.location].filter(Boolean).join('｜');
                 return '人物 ' + (n.name || '') + '：' + bits + (n.note ? '｜' + n.note : '') +
                   (n.persona ? '｜脾性 ' + n.persona : '') +
                   (n.want ? '｜想要 ' + n.want : '') +
@@ -2491,16 +2522,8 @@
                   (n.plan ? '｜接下来 ' + n.plan : '') +
                   (n.secret ? '｜暗处 ' + n.secret : '');
               };
-              const _top = [], _fake = [];
-              people.slice(0, 8).forEach(function (n) {
-                const tg = String(n.tag || '');
-                if (tg.indexOf('伪') >= 0) _fake.push(n);
-                else _top.push(n);
-              });
-              if (_top.length) txt += '\n【人物·彼此同权】\n' + _top.map(_line).join('\n') + '\n';
-              if (_fake.length) txt += '\n【伪主角·主线要压的人】\n' + _fake.map(_line).join('\n') + '\n';
-              txt += '这些人的脾性、目标与立场已经定下，各自在推进自己的事，不因 {{user}} 出现而改变，也不会因为被看穿就变蠢。';
-              txt += '「接下来」是他自己的日程，按它推进，不必等玩家登门；「暗处」只能靠细节暗示，不许说破，也不许让他自己讲出来。';
+              if (people.length) txt += '\n【已遇上的人】\n' + people.slice(0, 8).map(_line).join('\n') + '\n';
+
               th.injectPrompt({
                 id: 'wh-lore',
                 role: 'system',
@@ -2674,7 +2697,7 @@
             // A｜每通关三个世界，管理局会亲自塞一单
             if (cl > 0 && cl % 3 === 0 && sp.cleared !== cl) {
               sp.cleared = cl;
-              addPending('[官方特派]\n[来源]: 管理局直派（不是论坛，不是民间）\n[稀有度]: 三的倍数才会出现\n[内容]: 001 难得正经一次，转达一份没有走罗盘的正式指令，指定一个新世界并要求以非任务者身份进入。奖励高于常规，但失败会有实质惩罚。\n[要演]: 在下一轮开头把这份指令交到玩家手上，001 的语气要跟平时不一样。', '特派');
+              addPending('[官方特派]\n[来源]: 管理局直派（不是论坛，不是民间）\n[稀有度]: 三的倍数才会出现\n[内容]: 001 难得正经一次，转达一份没有走常规流程的正式指令，指定一个新世界并要求以非任务者身份进入。奖励高于常规，但失败会有实质惩罚。\n[要演]: 在下一轮开头把这份指令交到玩家手上，001 的语气要跟平时不一样。', '特派');
               showToast('📡 管理局发来一条直派指令');
               return true;
             }
@@ -3238,6 +3261,8 @@
               .st-wh-frame img { width: 100%; height: 100%; object-fit: fill; display: block; border-radius: inherit; }
               .st-wh-frame.f-rank1 { border: 2px solid #b8860b; box-shadow: inset 0 0 6px rgba(184,134,11,.5), 0 0 5px rgba(184,134,11,.4); }
               .st-wh-frame.f-rank2 { border: 2px solid #9aa5b1; box-shadow: inset 0 0 4px rgba(154,165,177,.45); }
+              .st-wh-npc-card2.locked { border-style: dashed; opacity: .72; display: flex; align-items: center; gap: 10px; padding: 10px; }
+              .st-wh-npc-card2.locked .st-wh-npc-name { color: var(--wh-text2); letter-spacing: 2px; }
               .st-wh-av-row { display: flex; gap: 6px; margin-top: 6px; }
               .st-wh-av-row .st-wh-input { flex: 1 1 auto; min-width: 0; }
               #st-wh-pixel-toast {
@@ -4476,11 +4501,7 @@
             const relation = relVal || selectedCompass.relation;
             const placement = placeVal || selectedCompass.placement;
             const genre = genreVal || selectedCompass.genre;
-            const tail = '\n[原作类型说明]: 这一项指的是原世界那本原作的作品类型，只决定叙事腔调、桥段密度和人物关系底色，不决定玩家自己的感情走向；选了就照着那类文的味道写，不要自己加料换味' +
-              '\n[约束]: 这几项是剧情照着走的东西，不要念出来；也不写"选"这个动作——不叙述选择过程，不写拨动罗盘、点开面板、翻看选项' +
-              '\n[步骤]: 1) 001 播报【当前已载入副本：×】 2) 把副本讲成一个故事 3) 下发长线主线与原主执念 4) 切入第一幕落在具体动作上（四步可跨轮）' +
-              '\n[时间]: 每一场戏都写清这个世界自己的日期与时刻（「十月十日晚八点」「三月二十·酉时」），不写「过了一会儿」「天色渐晚」这类含糊话' +
-              '\n[系统台词格式]: 单独成段，整句包在 >【】里（例：>【宿主你好，我是快穿统管系统001】）';
+            const tail = '\n[原作类型说明]: 这一项指的是原世界那本原作的作品类型，只决定叙事腔调、桥段密度和人物关系底色，不决定玩家自己的感情走向；选了就照着那类文的味道写，不要自己加料换味';
             let cmd = '[开启副本]\n[世界]: ' + (customVal ? '自定义世界' : selectedCompass.world) +
               '\n[记忆模式]: ' + selectedCompass.mode +
               '\n[宿命关系]: ' + relation +
@@ -4502,6 +4523,7 @@
             p.pool = [];
             p.sale = [];
             p.qseq = 0;
+            // 换世界就是换一批人：上个世界的名字、身份、脾性一概不留，新副本重新认人
             p.npcList = [];
             // 好感显示值按名字缓存，跨副本不清的话，新世界里同名的另一个人会先显示上一个世界的
             // 好感数，直到本轮结算把它覆盖掉。册子清了，这份缓存也得跟着清。
@@ -5004,7 +5026,7 @@
                 const bb = bindBox.querySelector('#st-wh-bind-btn');
                 if (bb) {
                   bb.onclick = function () {
-                    sendAndTriggerAI('[首次绑定]\n[要演]: 开场绑定剧情，完整演出\n[约束]: 不替我选择世界；演完这一段就停，不接着往下演\n[系统台词格式]: 单独成段，整句包在 >【】里（例：>【宿主你好，我是快穿统管系统001】）', true, { onSent: markBound });
+                    sendAndTriggerAI('[首次绑定]\n[要演]: 开场绑定剧情，完整演出', true, { onSent: markBound });
                   };
                 }
               } else {
@@ -5481,6 +5503,13 @@
                   return (goneRe.test(String(a.state || '')) ? 1 : 0) - (goneRe.test(String(b.state || '')) ? 1 : 0);
                 });
                 const cardHtml = function (n, i2) {
+                  // 还没照面的人只留一张封着的卡：名字、身份、脾性一概不露，遇上了才解锁
+                  if (String(n.met) === '0') {
+                    return '<div class="st-wh-npc-card2 locked">' +
+                      '<div class="st-wh-npc-ava" style="display:flex;align-items:center;justify-content:center;color:var(--wh-text2);">？</div>' +
+                      '<div class="st-wh-npc-smain"><div class="st-wh-npc-head"><span class="st-wh-npc-name">？？？</span></div></div>' +
+                    '</div>';
+                  }
                   const st = String(n.state || '在场');
                   const gone = goneRe.test(st);
                   const dead = /死亡|已故|殒/.test(st);
