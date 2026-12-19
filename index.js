@@ -1,5 +1,5 @@
 /* ============================================================
- * 万界快穿系统面板 v0.8.0 —— SillyTavern 扩展版
+ * 万界快穿系统面板 v1.0.2 —— SillyTavern 扩展版
  * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
  * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
  * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '0.8.0';
+          const VER = '1.0.2';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -1415,6 +1415,94 @@
           // 跟着一起存的还有几本挂在 appState 上的账（好感付账表、世界概述分档、通关册、选项），
           // 那些也是按楼累出来的。玩家自己上传的头像与头像框不算账，是素材，不回退。
 
+          // ===== 楼层链 =====
+          // 面板状态不能只存在扩展自己的存档里：楼层删了，存档不知道。
+          // 所以每一轮的状态跟着「那一楼」一起存，并且带上一条哈希链——
+          // 链上任何一楼被删或被改，它后面的链就全对不上，面板自动落到断点之前的那一份。
+          // 这就是「内容跟着楼层走」的全部机关。
+          function floorChain() {
+            const ctx = getSTContext();
+            if (!ctx || !Array.isArray(ctx.chat) || !ctx.chat.length) return null;
+            let h = '0';
+            const chain = [];
+            ctx.chat.forEach(function (m, i) {
+              const t = String((m && (m.mes || m.message)) || '');
+              h = textSig(h + '|' + i + '|' + t);
+              chain.push(h);
+            });
+            return { chain: chain, chat: ctx.chat, ctx: ctx };
+          }
+
+          // 存进 message.extra：跟着聊天文件走，删楼时一起消失
+          function writeFloorSnapshot(idx, extra) {
+            try {
+              const fc = floorChain();
+              if (!fc || !fc.chain[idx]) return false;
+              const m = fc.chat[idx];
+              if (!m) return false;
+              if (!m.extra || typeof m.extra !== 'object') m.extra = {};
+              // 必须深拷贝：存引用的话，之后状态一变，这一楼里躺着的也会跟着变，
+              // 那就等于每楼存的都是「此刻」，永远对不上历史。
+              const snap = JSON.parse(JSON.stringify(extra || {}));
+              m.extra.wanjie = Object.assign({ v: 1, chain: fc.chain[idx] }, snap);
+              if (typeof fc.ctx.saveChat === 'function') fc.ctx.saveChat();
+              return true;
+            } catch (e) { return false; }
+          }
+
+          function readFloorSnapshot(idx) {
+            try {
+              const fc = floorChain();
+              if (!fc) return null;
+              const m = fc.chat[idx];
+              const ex = m && m.extra && m.extra.wanjie;
+              if (!ex || ex.v !== 1) return null;
+              return ex.chain === fc.chain[idx] ? ex : null;
+            } catch (e) { return null; }
+          }
+
+          // 从最后一楼往回找：第一个「链还对得上」的快照，就是当前该显示的状态。
+          // 玩家删掉中间任何一楼，那一楼之后的链全断，自动退到删除位置之前。
+          function syncFromFloors() {
+            try {
+              const fc = floorChain();
+              if (!fc) return false;
+              for (let i = fc.chat.length - 1; i >= 0; i--) {
+                const m = fc.chat[i];
+                const ex = m && m.extra && m.extra.wanjie;
+                if (!ex || ex.v !== 1 || !ex.p) continue;
+                if (ex.chain !== fc.chain[i]) continue;
+                const cur = JSON.stringify(appState.player.npcList || []);
+                const old = JSON.stringify((ex.p && ex.p.npcList) || []);
+                if (cur === old && appState.player.coins === ex.p.coins) return false;
+                Object.keys(appState.player).forEach(function (k) { delete appState.player[k]; });
+                Object.assign(appState.player, ex.p);
+                try { appState.affinityShown = ex.shown || {}; } catch (e) {}
+                try { appState.loreAt = ex.loreAt || appState.loreAt || {}; } catch (e) {}
+                return true;
+              }
+              return false;
+            } catch (e) { return false; }
+          }
+
+          // 最近一条「链还对得上」的楼层快照里记下的世界名。
+          // 判断「是不是换世界」要用它，而不是用上一轮抽到的字符串——
+          // 抽取的名字常带噪声（「江城」写成「江城·云顶」），拿噪声比对就会误判成换世界，一误判就清场。
+          function lastFloorWorld() {
+            try {
+              const fc = floorChain();
+              if (!fc) return '';
+              for (let i = fc.chat.length - 1; i >= 0; i--) {
+                const m = fc.chat[i];
+                const ex = m && m.extra && m.extra.wanjie;
+                if (!ex || ex.v !== 1 || !ex.p) continue;
+                if (ex.chain !== fc.chain[i]) continue;
+                return String(ex.p.world || '');
+              }
+            } catch (e) {}
+            return '';
+          }
+
           function saveFloorSnap(idx) {
             try {
               const s = ensureSyncState();
@@ -1437,6 +1525,14 @@
                 forum: appState.forum || null
               });
               s._snapFloor = n;
+              // 同一份状态也写进那一楼本身：楼层没了，它就跟着没了，面板自动回退
+              try {
+                writeFloorSnapshot(Number(n), {
+                  p: appState.player,
+                  shown: appState.affinityShown || {},
+                  loreAt: appState.loreAt || {}
+                });
+              } catch (e) {}
               const ks = Object.keys(box).map(Number).sort(function (a, b) { return a - b; });
               while (ks.length > 40) { try { delete box[String(ks.shift())]; } catch (e) {} }
             } catch (e) {}
@@ -1482,7 +1578,6 @@
           // 平时不跑——简称、代称满地都是，常驻核验会误伤。
           function pruneVanishedPeople() {
             const p = appState.player;
-            try { if (ensureSyncState()._histGone) return 0; } catch (e) {}
             if (!Array.isArray(p.npcList) || !p.npcList.length) return 0;
             let text = '';
             try {
@@ -1499,6 +1594,12 @@
               return false;
             });
             if (!gone.length) return 0;
+            // 撤下去的人如果正好是「搭档」这个马甲，名字也得跟着撤：
+            // 留着的话注入里还会说「【搭档】在这个世界叫 XXX」，模型照着写，人又回来了。
+            try {
+              if (p.charMask && gone.indexOf(String(p.charMask)) >= 0) { p.charMask = ''; p.charMaskTitle = ''; }
+              if (p.userMask && gone.indexOf(String(p.userMask)) >= 0) { p.userMask = ''; }
+            } catch (e) {}
             gone.forEach(function (nm) {
               try { if (appState.affinityShown) delete appState.affinityShown[nm]; } catch (e) {}
               try { if (appState.affinityPaid) delete appState.affinityPaid[nm]; } catch (e) {}
@@ -1506,52 +1607,83 @@
               try { if (appState.frames) delete appState.frames[nm]; } catch (e) {}
             });
             saveState();
-            try { showToast('检测到删楼，已撤下：' + gone.join('、')); } catch (e) {}
+            try { showToast('已撤下正文里不存在的人：' + gone.join('、')); } catch (e) {}
             return gone.length;
           }
 
-          // 只靠「楼层数变少」抓删楼是不够的：删掉中间一楼的问答对，条数不变，游标也没越界。
-          // 快照里存了每一层的正文指纹，这里逐层对：哪一层对不上了，说明那层被改或没了，
-          // 面板就回到那一层之前的快照——人、钱、行囊、货架一起回去。
+          // 每一楼都留一份正文指纹。同步一次就把当前所有楼层记下来，
+          // 下一次再对：哪一楼没了、哪一楼被改了，一个都跑不掉。
+          // 只看条数是不够的——删掉中间一楼，条数不变、游标也不越界。
+          // 光按名字在全文里找也不够——删了那楼，这个人照样会在别人的台词里被提起。
+          // 唯一靠得住的是「这一楼还是不是原来那一楼」。
+          // 老册子里的人没有楼层锚点，删楼撤不动他们。补齐一次：
+          // 锚点取「他这个名字在当前正文里第一次出现的那一楼」。
+          function migrateSinceIdx() {
+            const p = appState.player;
+            if (!Array.isArray(p.npcList) || !p.npcList.length) return 0;
+            const need = p.npcList.filter(function (n) { return n && n.name && n.sinceIdx === undefined; });
+            if (!need.length) return 0;
+            let all = [];
+            try { all = chatSegments(); } catch (e) { return 0; }
+            let n2 = 0;
+            need.forEach(function (n) {
+              const nm = String(n.name);
+              for (let i = 0; i < all.length; i++) {
+                if (String(all[i].text || '').indexOf(nm) >= 0) { n.sinceIdx = Number(all[i].idx); n2++; break; }
+              }
+            });
+            if (n2) { try { saveState(); } catch (e) {} }
+            return n2;
+          }
+
           function auditFloors() {
-            try {
-              const s = ensureSyncState();
-              const box = s.floorSnap;
-              if (!box) return false;
-              const now = {};
-              chatSegments().forEach(function (m) { now[Number(m.idx)] = textSig(m.text); });
-              const bad = [];
-              Object.keys(box).forEach(function (k) {
-                const n = Number(k);
-                if (isNaN(n)) return;
-                let o = null;
-                try { o = JSON.parse(box[k] || 'null'); } catch (e) { o = null; }
-                if (!o || !o.sig) return;
-                if (now[n] === undefined) { bad.push(n); return; }   // 这层没了
-                if (now[n] !== o.sig) bad.push(n);                    // 这层内容变了
-              });
-              if (!bad.length) { s._histGone = false; return false; }
-              bad.sort(function (a, b) { return a - b; });
-              // 摘要插件会把旧楼收走、老存档的楼层号也会整体错位。
-              // 那种情况下「对不上」的是大半本历史，不是玩家删的那一楼——
-              // 这时回退会把面板倒回很早以前，比不回退更糟。认得出来就只重建快照，不动面板。
-              const total = Object.keys(box).length;
-              const oldest = Math.min.apply(null, Object.keys(box).map(Number).filter(function (x) { return !isNaN(x); }));
-              if (bad.length > total * 0.5 || (bad.length && bad[0] === oldest && bad.length > 2)) {
-                try { delete s.floorSnap; } catch (e) {}
-                s._histGone = true;
-                return false;
-              }
+            const s = ensureSyncState();
+            const all = chatSegments();
+            const now = {};
+            all.forEach(function (m) { now[Number(m.idx)] = textSig(m.text); });
+            const prev = (s.floorSig && typeof s.floorSig === 'object') ? s.floorSig : null;
+            if (!prev || !Object.keys(prev).length) {
+              s.floorSig = now;
               s._histGone = false;
-              const first = bad[0];
-              let ok = false;
-              try { ok = restoreToFloor(first - 1); } catch (e) { ok = false; }
-              if (ok) {
-                try { renderAllViews(); } catch (e) {}
-                try { showToast('楼层有变动，已回退到第 ' + (first - 1) + ' 楼'); } catch (e) {}
-              }
-              return ok;
-            } catch (e) { return false; }
+              return { dirty: [], fresh: true };
+            }
+            const prevKeys = Object.keys(prev).map(Number).filter(function (x) { return !isNaN(x); });
+            const dirty = [];
+            prevKeys.forEach(function (n) {
+              if (now[n] === undefined || now[n] !== prev[n]) dirty.push(n);
+            });
+            dirty.sort(function (x, y) { return x - y; });
+            // 摘要插件收走旧楼、或者存档整体错位：对不上的是大半本历史，不是玩家删的那一楼。
+            // 这种情况只重建基准，绝不回退，也不按楼层撤人。
+            const gone = dirty.length > prevKeys.length * 0.5 ||
+              (dirty.length > 2 && prevKeys.length && dirty[0] === Math.min.apply(null, prevKeys));
+            s.floorSig = now;
+            s._histGone = !!gone;
+            return { dirty: gone ? [] : dirty, fresh: false };
+          }
+
+          // 由指纹定下来的「这一楼没了」去撤人：谁是在这些楼层里登场的，谁就跟着走。
+          // 不搜名字——名字在别处被提到，不等于这个人还在。
+          function dropPeopleByFloors(dirty) {
+            if (!dirty || !dirty.length) return [];
+            const p = appState.player;
+            if (!Array.isArray(p.npcList) || !p.npcList.length) return [];
+            const set = {};
+            dirty.forEach(function (n) { set[n] = 1; });
+            const gone = [];
+            p.npcList = p.npcList.filter(function (n) {
+              const at = Number(n && n.sinceIdx);
+              if (!isNaN(at) && set[at]) { gone.push(String(n.name || '')); return false; }
+              return true;
+            });
+            if (gone.length) {
+              gone.forEach(function (nm) {
+                try { if (appState.affinityShown) delete appState.affinityShown[nm]; } catch (e) {}
+                try { if (appState.affinityPaid) delete appState.affinityPaid[nm]; } catch (e) {}
+              });
+              saveState();
+            }
+            return gone;
           }
 
           function collectNewSegments() {
@@ -1564,7 +1696,26 @@
             // 指纹核对已经回退过一次，就别再按「条数」回退第二遍：
             // 第二遍会拿末尾楼层去取快照，把刚退到的位置又推回后面，等于白退。
             let _audited = false;
-            try { _audited = auditFloors(); if (_audited) pruned = true; } catch (e) { _audited = false; }
+            let _dirtyFloors = [];
+            try {
+              try { syncFromFloors(); } catch (e) {}
+              try { migrateSinceIdx(); } catch (e) {}
+              const _au = auditFloors();
+              _dirtyFloors = _au.dirty || [];
+              const _goneNames = dropPeopleByFloors(_dirtyFloors);
+              if (_goneNames.length) {
+                try { showToast('撤下已删楼层里的人：' + _goneNames.join('、')); } catch (e) {}
+                try { renderAllViews(); } catch (e) {}
+              }
+              if (_dirtyFloors.length) {
+                // 楼层被改动/删除，资产也一起退到那一楼之前
+                let _ok = false;
+                try { _ok = restoreToFloor(_dirtyFloors[0] - 1); } catch (e) { _ok = false; }
+                if (_ok) { try { renderAllViews(); } catch (e) {} }
+                _audited = true;
+                pruned = true;
+              }
+            } catch (e) { _audited = false; }
             if (typeof s.lastCount === 'number' && _cntNow < s.lastCount) pruned = true;
             if (all.length && s.lastIdx > all[all.length - 1].idx) pruned = true;
             s.lastCount = _cntNow;
@@ -2079,17 +2230,23 @@
               // ② 副本状态机：先翻状态位（换副本会清零），再累加本轮增量
               const _st = String(p.status || '').replace(/\s/g, '');
               const _wd = String(p.world || '').trim();
-              const _prevWorld = String(p._lastWorld || '');
+              const _prevWorld = String(lastFloorWorld() || p._lastWorld || '');
               const _prevInst = p.inst === true;
-              // 只认「整个状态串就是回主世界」这几种写法，别让「原主世界线的副本探索中」被判成回家
-              // 回家只认「状态串开头就是回家」这几种写法：
-              //   「结算完毕」「已脱离副本」「已回归原世界」「原主世界·待机中」
-              // 「副本探索中·已脱离险境」「已脱离爆炸范围」只是脱身，不是离开副本 —— 不能清场
-              const _stHead = _st.replace(/^[（(【\[\s]+/, '');
-              const _homeHead = /^(结算已?完成?|结算|已脱离副本|已脱离此副本|脱离副本|已回归|回归原世界|回到原世界|原主世界|主世界|原世界|待机)/.test(_stHead);
-              const _stillIn = /探索中|进行中|执行中|通关中/.test(_st) || (!_homeHead && /副本/.test(_st));
-              const _backHome = (!_stillIn && _homeHead) || !_wd || _wd === '暂未进入副本' || _wd === '原世界';
-              p.inst = !_backHome;
+              // 回家与否，不看状态串里有没有「结算」「已脱离副本」这些词——
+              // 那些词是我自己列的，模型换个说法就判错，判错就清错场。
+              // 只认一件事：世界名有没有回到「当初进来时待着的那个世界」。
+              // 那个名字是绑定那一刻记下来的，不是写死的常量。
+              const _nw0 = function (s2) { return String(s2 || '').replace(/[\s·・\-—_－（）()【】\[\]：:，,。.、]/g, ''); };
+              const _hw = String(appState.homeWorld || '').trim();
+              const _isHome = !_wd || _wd === '暂未进入副本' || _wd === '原世界' || (!!_hw && _nw0(_wd) === _nw0(_hw));
+              p.inst = !_isHome;
+              // 在主世界待着的时候，把这个世界名记成「家」。副本里不记，免得把副本名记成家。
+              // 只有真在主世界、而且这个名字跟「当前所处副本」不是同一个，才记成家。
+              // 否则某轮抽到一个副本名、又恰好判成 !inst，就会把副本名当成家，之后回家判定全错。
+              if (!p.inst && _wd && _wd !== '暂未进入副本' && _wd !== '原世界') {
+                const _aw = String(appState.activeWorld || '').trim();
+                if (!_aw || _nw0(_wd) !== _nw0(_aw)) appState.homeWorld = _wd;
+              }
               // 世界名只做严格比对（去掉连接符与标点），不再拿前 6 个字猜
               const _nw = function (s) { return String(s || '').replace(/[\s·・\-—_－（）()【】\[\]：:，,。.、]/g, ''); };
               const _a = _nw(_prevWorld), _b = _nw(_wd);
@@ -2103,16 +2260,17 @@
                 // 换副本：上个副本的支线、委托、限时货、人物册、世界概述、主线进度、身体状态都不能带过来
                 // toWorld 必须把新世界名传进去：世界概述是按世界名分档存的，不传就会一律读到主世界那一档，
                 // 新副本首页显示的是主世界的概述，回家再进来又读不到自己那一档。
-                try { saveWorldSlice(_prevWorld || p._lastWorld || '__home'); } catch (e) {}
+                try { saveWorldSlice(worldBucket(_prevWorld)); } catch (e) {}
                 clearInstanceData(p, { resetQuestText: true, toWorld: _wd });
                 try { loadWorldSlice(_wd); } catch (e) {}
+                appState.activeWorld = _wd;
               }
               // 从主世界踏进副本（含回到同一个副本）：概述按世界名取回。
               // 这一步不能省：回家那一轮 p.lore 被换成了主世界那一档，进副本时又不清场，
               // 于是新副本首页一直挂着主世界的概述，明明来过一次也读不回自己那一档。
               if (p.inst && !_prevInst) {
                 // 先把主世界那一份存下来：回家的时候要原样还回去
-                try { saveWorldSlice('__home'); } catch (e) {}
+                try { saveWorldSlice(worldBucket(appState.homeWorld)); } catch (e) {}
                 // 这个世界以前来过就取回上次那份；没来过就一律清空——
                 // 主世界的名字、职务、人名册带进副本，副 API 就会照着旧值回填，
                 // 邵荆门永远顶着主世界的「明妃集团董事长」。
@@ -2152,14 +2310,16 @@
                 }
                 try { appState.affinityShown = {}; } catch (e) {}
                 try { p.lore = (appState.loreAt || {})[_wd] || {}; } catch (e) { p.lore = {}; }
+                appState.activeWorld = _wd;
               }
               p._lastWorld = _wd;
               if (!p.inst && (_prevInst || _prevWorld)) {
                 // 结算回主世界：收回上一个副本的注入。行囊不动 —— 买到手的东西跨世界带着走
-                try { saveWorldSlice(p._prevWorld || p.world || '__home'); } catch (e) {}
+                try { saveWorldSlice(worldBucket(_prevWorld)); } catch (e) {}
                 clearInstanceData(p);   // 委托池、限时货、主线奖励标记一起清，别让上个世界的公告跟着回家
                 // 主世界的名字、身份、人物册在这里还回来：回家就该是家里那个样子
-                try { loadWorldSlice('__home'); } catch (e) {}
+                try { loadWorldSlice(worldBucket(appState.homeWorld)); } catch (e) {}
+                appState.activeWorld = '';
                 p._lastWorld = '';
               }
 
@@ -2321,10 +2481,11 @@
                 };
                 // 按世界名分档存一份，回家再回来时概述还在
                 if (!appState.loreAt) appState.loreAt = {};
-                appState.loreAt[p.inst ? (String(p.world || '') || '__inst') : '__home'] = p.lore;
+                appState.loreAt[p.inst ? String(appState.activeWorld || p.world || '__inst') : String(appState.homeWorld || '__home')] = p.lore;
               }
 
               // ⑧ 人物册：按名字合并，本轮没提到的不删，只标 stale；上限 8
+              const _curFloor = (Array.isArray(segs) && segs.length) ? Number(segs[segs.length - 1].idx) : -1;
               if (Array.isArray(o.npcList) && o.npcList.length) {
                 const oldN = Array.isArray(p.npcList) ? p.npcList : [];
                 const byName = {}, order = [];
@@ -2353,6 +2514,10 @@
                     if (typeof v === 'string' && v.trim() === '' && String(_prev[k] || '').trim() !== '') return;
                     _merged[k] = v;
                   });
+                  // 记下他是在哪一楼登场的：删楼时按这个楼层把他撤掉，
+                  // 而不是靠「名字还在不在别处被提起」——那样永远撤不掉。
+                  if (_prev.sinceIdx === undefined) _merged.sinceIdx = _curFloor;
+                  else _merged.sinceIdx = _prev.sinceIdx;
                   // 好感只认历史最高：跌了不退，涨回去不重发
                   ['affinity'].forEach(function (k) {
                     const a = parseInt(_prev[k], 10), b = parseInt(clean[k], 10);
@@ -4846,6 +5011,17 @@
             'mainQuestReward', 'mainQuestRewarded', 'desire', 'date',
             'hp', 'sp', 'cond', 'inst'];
 
+          // 该把状态存进哪个世界的桶里。这个判断绝不能靠 '__home' 兜底——
+          // 一旦世界名没抽到就用 '__home' 接，副本里的人就被存进主世界那一档，
+          // 副本男主会顶着主世界的身份一直挂着。当前在哪个世界，是进去那一刻记下的。
+          function worldBucket(fallback) {
+            const w = String(fallback || '').trim();
+            if (w) return w;
+            const p = appState.player;
+            if (p && p.inst) return String(appState.activeWorld || p.world || '__inst');
+            return String(appState.homeWorld || '__home');
+          }
+
           function saveWorldSlice(w) {
             try {
               const key = String(w || '__home');
@@ -5345,6 +5521,18 @@
 
           function renderAllViews() {
             try { updateSyncWarn(); } catch (e) {}
+            // 删楼之后玩家第一件事就是打开面板看。这里先按正文核一遍名册，
+            // 名字在正文里一个字都找不到的人直接撤下，不等下一轮同步。
+            try {
+              if (!renderAllViews._pruning) {
+                renderAllViews._pruning = true;
+                // 先按楼层链把状态落到「最后一条还完整的楼」上：删楼之后，
+                // 这一步本身就会把人、钱、行囊一起退回删除位置之前。
+                syncFromFloors();
+                pruneVanishedPeople();
+              }
+            } catch (e) {}
+            try { renderAllViews._pruning = false; } catch (e) {}
             const wrap = hostDoc.getElementById('st-wh-modal-wrap');
             if (!wrap || !wrap.classList.contains('open')) return;
             const p = appState.player;
