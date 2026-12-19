@@ -1,5 +1,5 @@
 /* ============================================================
- * 万界快穿系统面板 v1.0.3 —— SillyTavern 扩展版
+ * 万界快穿系统面板 v1.0.9 —— SillyTavern 扩展版
  * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
  * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
  * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.0.3';
+          const VER = '1.0.9';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -1521,6 +1521,9 @@
           // 玩家删掉中间任何一楼，那一楼之后的链全断，自动退到删除位置之前。
           function syncFromFloors() {
             try {
+              // 玩家刚手改过：这一刻的状态是他定的，比任何旧快照都新。
+              // 等下一轮同步把新状态写成新楼层之后，再解除，交给楼层链接管。
+              if (appState.holdState) return false;
               const fc = floorChain();
               if (!fc) return false;
               for (let i = fc.chat.length - 1; i >= 0; i--) {
@@ -1641,6 +1644,23 @@
             } catch (e) { return 0; }
             if (!text) return 0;
             const gone = [];
+            // 马甲名字也在正文里核一遍：册子上没他，但【搭档】写着他的名，模型照样会把他写出来
+            try {
+              [['charMask', 'charMaskTitle'], ['userMask', 'userMaskTitle']].forEach(function (pair) {
+                const nm = String(p[pair[0]] || '').trim();
+                if (nm.length >= 2 && text.indexOf(nm) < 0) {
+                  p[pair[0]] = ''; p[pair[1]] = '';
+                  if (appState._lockedMask) {
+                    Object.keys(appState._lockedMask).forEach(function (k) {
+                      const v = appState._lockedMask[k];
+                      if (!v) return;
+                      if (v.ta === nm) { v.ta = ''; v.taTitle = ''; }
+                      if (v.me === nm) { v.me = ''; v.meTitle = ''; }
+                    });
+                  }
+                }
+              });
+            } catch (e) {}
             p.npcList = p.npcList.filter(function (n) {
               const nm = String((n && n.name) || '').trim();
               if (!nm) return false;
@@ -1650,11 +1670,24 @@
               return false;
             });
             if (!gone.length) return 0;
-            // 撤下去的人如果正好是「搭档」这个马甲，名字也得跟着撤：
-            // 留着的话注入里还会说「【搭档】在这个世界叫 XXX」，模型照着写，人又回来了。
+            // 这里以前只清册子，不清「马甲」和「身份锁」，于是成了死循环：
+            // 人从册子上撤了 → 注入里【搭档】还写着他的名字 → 模型下一轮又把他写回正文 →
+            // 名字在正文里存在 → 核名判定他不该撤 → 永远删不掉。
+            // 三个地方必须一起清，缺一个就白清。
             try {
-              if (p.charMask && gone.indexOf(String(p.charMask)) >= 0) { p.charMask = ''; p.charMaskTitle = ''; }
-              if (p.userMask && gone.indexOf(String(p.userMask)) >= 0) { p.userMask = ''; }
+              let _maskChanged = false;
+              if (p.charMask && gone.indexOf(String(p.charMask)) >= 0) { p.charMask = ''; p.charMaskTitle = ''; _maskChanged = true; }
+              if (p.userMask && gone.indexOf(String(p.userMask)) >= 0) { p.userMask = ''; p.userMaskTitle = ''; _maskChanged = true; }
+              // 身份锁每轮会把名字原样写回去，锁表不清，上面清了也白清
+              if (appState._lockedMask && typeof appState._lockedMask === 'object') {
+                Object.keys(appState._lockedMask).forEach(function (k) {
+                  const v = appState._lockedMask[k];
+                  if (!v) return;
+                  if (v.ta && gone.indexOf(String(v.ta)) >= 0) { v.ta = ''; v.taTitle = ''; _maskChanged = true; }
+                  if (v.me && gone.indexOf(String(v.me)) >= 0) { v.me = ''; v.meTitle = ''; _maskChanged = true; }
+                });
+              }
+              if (_maskChanged) { try { injectLore(); } catch (e) {} }
             } catch (e) {}
             gone.forEach(function (nm) {
               try { if (appState.affinityShown) delete appState.affinityShown[nm]; } catch (e) {}
@@ -2115,6 +2148,7 @@
                 return false;
               }
               applySyncResult(obj, segs, snap, { noDelta: _replayMode });
+              appState.holdState = false;
               s.lastIdx = segs[segs.length - 1].idx;
               // 这一楼结束时的状态留一份，删楼时好退回来
               try { saveFloorSnap(s.lastIdx); } catch (e) {}
@@ -3033,8 +3067,18 @@
               if (p.userMask) _me.push('叫' + p.userMask);
               if (p.userMaskTitle) _me.push('身份是' + p.userMaskTitle);
               if (_me.length) txt += '【我】在这个世界' + _me.join('，') + '。\n';
-              if (p.charMask) _ta.push('叫' + p.charMask);
-              if (p.charMaskTitle) _ta.push('身份是' + p.charMaskTitle);
+              // 搭档在这个世界的名字，只在「他确实在册子上」时才注入。
+              // 否则会出现死结：人被删了，注入还天天告诉模型他叫这个名字，
+              // 模型就一直写他，正文里就永远有他，核名就永远撤不掉。
+              const _taInBook = (function () {
+                const nm = String(p.charMask || '').trim();
+                if (!nm) return false;
+                return (Array.isArray(p.npcList) ? p.npcList : []).some(function (x) {
+                  return String((x && x.name) || '').trim() === nm;
+                });
+              })();
+              if (p.charMask && _taInBook) _ta.push('叫' + p.charMask);
+              if (p.charMaskTitle && _taInBook) _ta.push('身份是' + p.charMaskTitle);
               if (_ta.length) txt += '【搭档】在这个世界' + _ta.join('，') + '。\n';
               // 规则不在这里复述：时间、术语、支线、出场、人物位次、播报格式都写在世界书里了，
               // 同一件事说两遍，模型只会挑一份执行，另一份变成互相打架的指令。这里只放世界书里没有的数据。
@@ -3801,6 +3845,19 @@
               .st-wh-frame img { width: 100%; height: 100%; object-fit: fill; display: block; border-radius: inherit; }
               .st-wh-frame.f-rank1 { border: 2px solid #b8860b; box-shadow: inset 0 0 6px rgba(184,134,11,.5), 0 0 5px rgba(184,134,11,.4); }
               .st-wh-frame.f-rank2 { border: 2px solid #9aa5b1; box-shadow: inset 0 0 4px rgba(154,165,177,.45); }
+              .st-wh-npc-edit { flex: 0 0 auto; width: 22px; height: 22px; line-height: 20px; text-align: center; border-radius: 4px; border: 1px solid var(--wh-chip-bd); background: var(--wh-chip-bg); color: var(--wh-text2); font-size: 12px; cursor: pointer; padding: 0; }
+              .st-wh-npc-edit:active { background: var(--wh-chip-gold-bg); }
+              .st-wh-npcedit-ov { position: fixed; inset: 0; z-index: 99999; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+              .st-wh-npcedit { width: 100%; max-width: 420px; max-height: 84vh; overflow: auto; background: var(--wh-surface, #fff); border: 2px solid var(--wh-text2, #8a7a66); border-radius: 8px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+              .st-wh-npcedit-hd { padding: 10px 12px; font-weight: bold; border-bottom: 1px solid var(--wh-chip-bd, #d8cbb8); }
+              .st-wh-npcedit-bd { padding: 8px 12px; }
+              .st-wh-npcedit-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+              .st-wh-npcedit-row b { flex: 0 0 42px; font-size: 12px; font-weight: normal; color: var(--wh-text2, #8a7a66); }
+              .st-wh-npcedit-row input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 13px; border: 1px solid var(--wh-chip-bd, #d8cbb8); border-radius: 4px; background: var(--wh-bg, #faf6ef); color: var(--wh-ink, #3b3229); }
+              .st-wh-npcedit-ft { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--wh-chip-bd, #d8cbb8); }
+              .st-wh-npcedit-ft button { padding: 6px 12px; font-size: 13px; border-radius: 4px; border: 1px solid var(--wh-chip-bd, #d8cbb8); background: var(--wh-chip-bg, #f2ead9); cursor: pointer; }
+              .st-wh-npcedit-del { color: #a33; border-color: #d8a9a9 !important; }
+              .st-wh-npcedit-save { background: var(--wh-chip-gold-bg, #efe0c0) !important; font-weight: bold; }
               .st-wh-npc-card2.locked { border-style: dashed; opacity: .72; display: flex; align-items: center; gap: 10px; padding: 10px; }
               .st-wh-npc-card2.locked .st-wh-npc-name { color: var(--wh-text2); letter-spacing: 2px; }
               .st-wh-av-row { display: flex; gap: 6px; margin-top: 6px; }
@@ -4527,7 +4584,6 @@
                         <div class="st-wh-line"><span class="st-wh-k">场景</span><span id="st-wh-home-scene">—</span></div>
                         <div class="st-wh-line"><span class="st-wh-k">时空</span><span class="st-wh-world-val"><span id="st-wh-home-world">暂未进入副本</span><span class="st-wh-world-dot">·</span><span class="st-wh-world-state" id="st-wh-home-status">待机中</span></span></div>
                         <div class="st-wh-line"><span class="st-wh-k">马甲</span><span id="st-wh-home-umask">—</span></div>
-                        <div class="st-wh-line"><span class="st-wh-k">对方马甲</span><span id="st-wh-home-cmask">—</span></div>
                         <div class="st-wh-desire-box">
                           <span class="st-wh-desire-tag">执念</span>
                           <div class="st-wh-desire-text" id="st-wh-home-desire">未明</div>
@@ -5575,6 +5631,142 @@
             };
           }
 
+          // 玩家手改完，要立刻把「当前这一楼」的快照改成改完的样子。
+          // 不改的话，下一次打开面板会按楼层链把旧快照读回来，人又出现了——
+          // 玩家会以为「删了又回来了」，其实是自己改的东西被上层状态盖掉。
+          function commitCurrentStateToFloor() {
+            try {
+              const fc = floorChain();
+              if (!fc || !fc.chat.length) return false;
+              const last = fc.chat.length - 1;
+              return writeFloorSnapshot(last, {
+                p: appState.player,
+                shown: appState.affinityShown || {},
+                loreAt: appState.loreAt || {}
+              });
+            } catch (e) { return false; }
+          }
+
+          // 面板上的东西，玩家也应该能自己改。
+          // 自动抽取再准也有出错的时候（抽到已删楼层的剧情、身份串了世界），
+          // 与其等下一轮抽取自己修好，不如让人直接改。
+          function openNpcEditor(name) {
+            try {
+              const p = appState.player;
+              const list = Array.isArray(p.npcList) ? p.npcList : [];
+              const idx = list.findIndex(function (x) { return x && String(x.name) === String(name); });
+              if (idx < 0) { showToast('册子上没有这个人'); return; }
+              const n = list[idx];
+              const ov = hostDoc.createElement('div');
+              ov.className = 'st-wh-npcedit-ov';
+              const F = function (k, label, ph) {
+                return '<label class="st-wh-npcedit-row"><b>' + label + '</b>' +
+                  '<input data-k="' + k + '" value="' + esc(n[k] || '') + '" placeholder="' + (ph || '') + '" /></label>';
+              };
+              ov.innerHTML =
+                '<div class="st-wh-npcedit">' +
+                  '<div class="st-wh-npcedit-hd">编辑 · ' + esc(n.name || '') + '</div>' +
+                  '<div class="st-wh-npcedit-bd">' +
+                    F('name', '姓名') +
+                    F('role', '身份', '在这个世界长期成立的身份') +
+                    F('state', '状态', '在场 / 离场 / 死亡') +
+                    F('affinity', '好感', '0~100') +
+                    F('location', '所在地') +
+                    F('persona', '脾性') +
+                    F('want', '想要') +
+                    F('plan', '接下来') +
+                    F('secret', '暗处') +
+                    F('note', '动向') +
+                  '</div>' +
+                  '<div class="st-wh-npcedit-ft">' +
+                    '<button type="button" class="st-wh-npcedit-del">删除此人</button>' +
+                    '<span style="flex:1"></span>' +
+                    '<button type="button" class="st-wh-npcedit-cancel">取消</button>' +
+                    '<button type="button" class="st-wh-npcedit-save">保存</button>' +
+                  '</div>' +
+                '</div>';
+              const close = function () { try { ov.remove(); } catch (e) {} };
+              ov.onclick = function (ev) { if (ev.target === ov) close(); };
+              ov.querySelector('.st-wh-npcedit-cancel').onclick = close;
+              ov.querySelector('.st-wh-npcedit-save').onclick = function () {
+                const _oldName = String(n.name || '');
+                ov.querySelectorAll('[data-k]').forEach(function (inp) {
+                  const k = inp.getAttribute('data-k');
+                  const v = String(inp.value || '').trim();
+                  if (k === 'name') { if (v) n.name = v; return; }
+                  n[k] = v;
+                });
+                n.met = '1';
+                delete n.stale;
+                // 改的如果正是「对方马甲」或「我的马甲」那个人，主页那两行要跟着变，
+                // 否则册子上写着新名，首页还挂着旧名，下一页模型照着旧名写，又回到老样子。
+                try {
+                  const _newName = String(n.name || '');
+                  const _role = String(n.role || '').trim();
+                  if (p.charMask && p.charMask === _oldName) {
+                    p.charMask = _newName;
+                    if (_role) p.charMaskTitle = _role;
+                  }
+                  if (p.userMask && p.userMask === _oldName) {
+                    p.userMask = _newName;
+                    if (_role) p.userMaskTitle = _role;
+                  }
+                  // 身份锁里的旧名也要换掉，不然下一轮抽取会把旧名按锁写回来
+                  if (appState._lockedMask && typeof appState._lockedMask === 'object') {
+                    Object.keys(appState._lockedMask).forEach(function (k) {
+                      const v = appState._lockedMask[k];
+                      if (!v) return;
+                      if (v.ta && v.ta === _oldName) { v.ta = _newName; if (_role) v.taTitle = _role; }
+                      if (v.me && v.me === _oldName) { v.me = _newName; if (_role) v.meTitle = _role; }
+                    });
+                  }
+                } catch (e) {}
+                saveState();
+                try { injectLore(); } catch (e) {}
+                appState.holdState = true;
+                commitCurrentStateToFloor();
+                renderAllViews();
+                close();
+                showToast('已保存');
+              };
+              let _armed = false;
+              const delBtn = ov.querySelector('.st-wh-npcedit-del');
+              delBtn.onclick = function () {
+                if (!_armed) {
+                  _armed = true;
+                  delBtn.textContent = '再点一次确认删除';
+                  setTimeout(function () { _armed = false; try { delBtn.textContent = '删除此人'; } catch (e) {} }, 4000);
+                  return;
+                }
+                // 删干净：册子、好感账、头像、马甲、身份锁，一处不留
+                list.splice(idx, 1);
+                const nm = String(n.name || '');
+                try { if (appState.affinityShown) delete appState.affinityShown[nm]; } catch (e) {}
+                try { if (appState.affinityPaid) delete appState.affinityPaid[nm]; } catch (e) {}
+                try { if (appState.avatars) delete appState.avatars[nm]; } catch (e) {}
+                try {
+                  if (p.charMask === nm) { p.charMask = ''; p.charMaskTitle = ''; }
+                  if (p.userMask === nm) { p.userMask = ''; p.userMaskTitle = ''; }
+                  if (appState._lockedMask) {
+                    Object.keys(appState._lockedMask).forEach(function (k) {
+                      const v = appState._lockedMask[k];
+                      if (v && v.ta === nm) { v.ta = ''; v.taTitle = ''; }
+                      if (v && v.me === nm) { v.me = ''; v.meTitle = ''; }
+                    });
+                  }
+                } catch (e) {}
+                saveState();
+                try { injectLore(); } catch (e) {}
+                appState.holdState = true;
+                commitCurrentStateToFloor();
+                renderAllViews();
+                close();
+                showToast('已从册子上删除：' + nm);
+              };
+              hostDoc.body.appendChild(ov);
+            } catch (e) { console.warn('[万界快穿面板] 编辑面板失败', e); }
+          }
+
           function renderAllViews() {
             try { updateSyncWarn(); } catch (e) {}
             // 删楼之后玩家第一件事就是打开面板看。这里先按正文核一遍名册，
@@ -5676,6 +5868,8 @@
               return t ? (n + ' · ' + t) : n;
             };
             setTxt('st-wh-home-umask', _maskLine(p.userMask, p.userMaskTitle));
+            // 「对方马甲」这一行取消了：它和人物册是两份数据，改了这边不改那边，
+            // 首页永远挂着一个删不掉的名字。对方在这个世界叫什么，看他自己的卡。
             setTxt('st-wh-home-cmask', _maskLine(p.charMask, p.charMaskTitle));
             setTxt('st-wh-home-scene', p.scene);
             const setBar = function (fillId, numId, v) {
@@ -6153,6 +6347,7 @@
                         '<div class="st-wh-npc-badges">' + badges(n) + '</div>' +
                         affHtml(n) +
                       '</div>' +
+                      '<button type="button" class="st-wh-npc-edit" data-edit="' + esc(n.name || '') + '" title="编辑这个人">✎</button>' +
                       '<span class="st-wh-npc-more">▾</span>' +
                     '</summary>' +
                     '<div class="st-wh-npc-body">' + deep + '</div>' +
@@ -6164,6 +6359,13 @@
                     ev.preventDefault();
                     ev.stopPropagation();
                     openAvatarPicker(b.getAttribute('data-ava'));
+                  };
+                });
+                npcBox.querySelectorAll('[data-edit]').forEach(function (b) {
+                  b.onclick = function (ev) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    openNpcEditor(b.getAttribute('data-edit'));
                   };
                 });
 
