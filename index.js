@@ -1,5 +1,5 @@
 /* ============================================================
- * 万界快穿系统面板 v1.0.2 —— SillyTavern 扩展版
+ * 万界快穿系统面板 v1.0.3 —— SillyTavern 扩展版
  * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
  * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
  * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.0.2';
+          const VER = '1.0.3';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -1101,6 +1101,57 @@
             });
           }
 
+          // 输出被截断时（返回长度到顶），JSON 会少几个右括号。
+          // 这种不是「模型把话说散了」，是话没说完——能修就修，别让玩家白等一轮。
+          function repairJson(s0) {
+            const a = String(s0).indexOf('{');
+            if (a < 0) return null;
+            const body = String(s0).slice(a);
+            const lasts = [];
+            let p = body.lastIndexOf('}');
+            while (p > 0 && lasts.length < 4) { lasts.push(p); p = body.lastIndexOf('}', p - 1); }
+            const cands = lasts.map(function (i) { return body.slice(0, i + 1); });
+            cands.push(body);
+            for (let ci = 0; ci < cands.length; ci++) {
+              const r = closeJson(cands[ci]);
+              if (!r) continue;
+              try { return JSON.parse(r); } catch (e) {}
+            }
+            return null;
+          }
+
+          function closeJson(x0) {
+            let x = String(x0);
+            // 奇数个引号 = 最后一段字符串没写完，砍掉这个残缺的键值
+            const quotes = (x.match(/"/g) || []).length;
+            if (quotes % 2 === 1) {
+              const lastQ = x.lastIndexOf('"');
+              x = x.slice(0, lastQ);
+              x = x.replace(/[,:\s]+$/, '');
+            }
+            // 结尾悬空的逗号、冒号、半个键都要去掉
+            x = x.replace(/[,:\s]+$/, '');
+            const stack = [];
+            let inStr = false, escOn = false;
+            for (let i = 0; i < x.length; i++) {
+              const c = x[i];
+              if (inStr) {
+                if (escOn) escOn = false;
+                else if (c === '\\') escOn = true;
+                else if (c === '"') inStr = false;
+                continue;
+              }
+              if (c === '"') { inStr = true; continue; }
+              if (c === '{' || c === '[') stack.push(c);
+              else if (c === '}' || c === ']') stack.pop();
+            }
+            while (stack.length) {
+              const top = stack.pop();
+              x += (top === '{' ? '}' : ']');
+            }
+            return x;
+          }
+
           function extractJson(text) {
             if (!text) return null;
             let t = String(text).replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -1112,6 +1163,11 @@
             if (c >= 0 && d > c) {
               try { return JSON.parse(t.slice(c, d + 1)); } catch (e) {}
             }
+            // 正着解不出来：大概率是被 max_tokens 截断了，试着补齐括号再解
+            try {
+              const r = repairJson(t);
+              if (r) { console.warn('[万界快穿面板] 输出被截断，已补齐括号救回一份'); return r; }
+            } catch (e) {}
             return null;
           }
 
@@ -2043,7 +2099,7 @@
             return callSecondaryAPI([
               { role: 'system', content: sysFull },
               { role: 'user', content: user }
-            ], 2200).then(function (text) {
+            ], 4000).then(function (text) {
               const _raw = String(text || '');
               if (!_raw.trim()) throw new Error('EMPTY 返回为空');
               const obj = extractJson(_raw);

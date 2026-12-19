@@ -3,10 +3,10 @@
   "loading_order": 100,
   "requires": [],
   "optional": [],
-  "js": "index.js?ver=1.0.2",
-  "css": "style.css?ver=1.0.2",
+  "js": "index.js?ver=1.0.3",
+  "css": "style.css?ver=1.0.3",
   "author": "你",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "homePage": "https://github.com/maomaoyvgu-pixel/wanjie-panel-054",
   "auto_update": false,
   "minimum_client_version": "1.12.0"
