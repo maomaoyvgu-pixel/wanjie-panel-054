@@ -1,5 +1,5 @@
 /* ============================================================
- * 万界快穿系统面板 v1.0.9 —— SillyTavern 扩展版
+ * 万界快穿系统面板 v1.2.1 —— SillyTavern 扩展版
  * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
  * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
  * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.0.9';
+          const VER = '1.2.1';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -157,7 +157,10 @@
             { id: 'w16', icon: '🦇', name: '暗夜古堡·哥特血族', tag: '暗夜血族' },
             { id: 'w17', icon: '🚪', name: '猩红回廊·无限流副本', tag: '无限闯关' },
             { id: 'w18', icon: '👁️', name: '迷雾旧日·规则怪谈', tag: '理智排雷' },
-            { id: 'w21', icon: '🐺', name: '兽世·万兽之原', tag: '兽人部落' }
+            { id: 'w21', icon: '🐺', name: '兽世·万兽之原', tag: '兽人部落' },
+            { id: 'w22', icon: '🎬', name: '镁光灯下·娱乐圈', tag: '番位与资本' },
+            { id: 'w23', icon: '📺', name: '镜头之内·真人秀综艺', tag: '录制与投票' },
+            { id: 'w24', icon: '🕯️', name: '夜半回声·现代灵异', tag: '都市怪谈' }
           ];
 
           const MODES_LIST = [
@@ -235,14 +238,19 @@
             try {
               const ctx = getSTContext();
               if (ctx) {
-                const id = ctx.chatId || ctx.chat_id || (ctx.chatMetadata && ctx.chatMetadata.chat_id) || '';
+                const meta = ctx.chatMetadata || {};
+                const id = ctx.chatId || ctx.chat_id || ctx.chat_name || meta.chat_id || meta.chat_name || '';
                 if (id) return String(id);
                 const ch = ctx.chat;
                 if (Array.isArray(ch) && ch.length) {
                   // 不再用消息条数做档位：条数每发一条就变，会把老存档读成空档
                   const first = String((ch[0] && (ch[0].mes || ch[0].message)) || '').slice(0, 40).replace(/\s+/g, '_');
                   const nm = ctx.name2 || ctx.characterName || 'x';
-                  return 'chat-' + nm + '-' + first;
+                  // 首楼还没正文时，first 是空串——那样这条键会变成 'chat-名-'，
+                  // 于是所有"刚开、还没出正文"的档共用一个键，A 档的名册就被 B 档读到。
+                  // 空正文就用首楼时间当区分，一条档一个。
+                  const stamp = String((ch[0] && (ch[0].send_date || ch[0].extra && ch[0].extra.send_date)) || '').replace(/[^0-9]/g, '').slice(0, 14);
+                  return 'chat-' + nm + '-' + (first || ('t' + stamp));
                 }
                 const nm = ctx.name2 || ctx.characterName || '';
                 if (nm) return 'char-' + nm;
@@ -325,6 +333,16 @@
                 out.sync.busy = false;
               }
               if (p.special && typeof p.special === 'object') out.special = Object.assign({}, p.special);
+              if (p.affinityPaid && typeof p.affinityPaid === 'object') out.affinityPaid = Object.assign({}, p.affinityPaid);
+              if (p.affinityPaidAt && typeof p.affinityPaidAt === 'object') out.affinityPaidAt = Object.assign({}, p.affinityPaidAt);
+              if (p.affinityShown && typeof p.affinityShown === 'object') out.affinityShown = Object.assign({}, p.affinityShown);
+              if (Array.isArray(p.cleared)) out.cleared = p.cleared.slice(0);
+              if (p.loreAt && typeof p.loreAt === 'object') out.loreAt = Object.assign({}, p.loreAt);
+              if (p.lockedMask && typeof p.lockedMask === 'object') out._lockedMask = Object.assign({}, p.lockedMask);
+              if (p.worldAt && typeof p.worldAt === 'object') out.worldAt = Object.assign({}, p.worldAt);
+              if (p.activeWorld) out.activeWorld = String(p.activeWorld);
+              if (p.homeWorld) out.homeWorld = String(p.homeWorld);
+              if (p.pendingCast) out.pendingCast = p.pendingCast;
             }
             if (!out.avatars || typeof out.avatars !== 'object') out.avatars = {};
             if (!out.frames || typeof out.frames !== 'object') out.frames = {};
@@ -341,6 +359,7 @@
           }
 
           let appState = loadState(chatScope());
+          try { dropStaleForNewChat(); } catch (e) {}
 
           function addPending(text, tag) {
             if (!Array.isArray(appState.pending)) appState.pending = [];
@@ -864,6 +883,17 @@
               roster: Array.isArray(appState.roster) ? appState.roster : undefined,
               special: appState.special || {},
               choices: Array.isArray(appState.choices) ? appState.choices : [],
+              // 这几本以前没进存档：重开浏览器就丢，等于好感付费记录、通关册、身份锁都不是这个档的。
+              affinityPaid: appState.affinityPaid || {},
+              affinityPaidAt: appState.affinityPaidAt || {},
+              affinityShown: appState.affinityShown || {},
+              cleared: Array.isArray(appState.cleared) ? appState.cleared : [],
+              loreAt: appState.loreAt || {},
+              lockedMask: appState._lockedMask || {},
+              worldAt: appState.worldAt || {},
+              activeWorld: appState.activeWorld || '',
+              homeWorld: appState.homeWorld || '',
+              pendingCast: appState.pendingCast || null,
               sync: Object.assign({ lastIdx: -1, fails: 0, failFrom: -1, lastOkAt: 0 }, appState.sync || {}, { busy: false })
             };
             try {
@@ -910,12 +940,79 @@
             return true;
           }
 
+          // 新开的档是空的：聊天里一条面板快照都没有、楼层屈指可数。
+          // 这种时候本地那个键里存的是上一档的残留（名册、星币、行囊全在），
+          // 继承过来就会出现「新档一打开面板，名单里躺着上一个副本的人」。
+          // 判据只认聊天本身，不看本地存了什么。
+          function isBlankNewChat() {
+            let ch = null;
+            try { const ctx = getSTContext(); ch = ctx && ctx.chat; } catch (e) { ch = null; }
+            // 扩展跑在 iframe 里时 ctx.chat 常是空快照，这时改用酒馆助手数楼层，
+            // 两条通道都拿不到就当作"不是新档"，宁可不清理也不能乱清。
+            if (!Array.isArray(ch) || !ch.length) {
+              try {
+                const th = hostWin.TavernHelper || window.TavernHelper;
+                if (th && typeof th.getChatMessages === 'function') {
+                  const msgs = th.getChatMessages('0-{{lastMessageId}}', { role: 'assistant' });
+                  if (Array.isArray(msgs) && msgs.length) return msgs.length <= 1 && !msgs.some(function (m) { return m && String(m.message || '').trim().length > 40; });
+                }
+              } catch (e) {}
+              return false;
+            }
+            if (ch.length > 2) return false;
+            for (let i = 0; i < ch.length; i++) {
+              const ex = ch[i] && ch[i].extra;
+              if (ex && ex.wanjie) return false;
+              // 楼层少不等于没内容：角色卡开场白、第一段正文都算。只要有一条真写了字，
+              // 这档就不是空的，里面的东西不许丢。
+              const t = String((ch[i] && (ch[i].mes || ch[i].message)) || '').replace(/\s+/g, '');
+              if (t.length >= 20) return false;
+            }
+            return true;
+          }
+
+          function dropStaleForNewChat() {
+            if (!appState || !appState._loadedFromStorage) return false;
+            if (!isBlankNewChat()) return false;
+            const keepUi = appState.ui, keepApi = appState.api;
+            const keepAv = (appState.player && appState.player.avatar) || '';
+            const fresh = JSON.parse(JSON.stringify(DEFAULT_STATE.player));
+            if (keepAv) fresh.avatar = keepAv;
+            appState.player = fresh;
+            appState.avatars = {};
+            appState.frames = {};
+            appState.pending = [];
+            appState.choices = [];
+            appState.roster = undefined;
+            appState.forum = { posts: [], buzz: 0 };
+            appState.holdState = false;
+            appState._lockedMask = {};
+            appState.ui = keepUi;
+            appState.api = keepApi;
+            appState.sync = { lastIdx: -1, fails: 0, failFrom: -1, lastOkAt: 0, busy: false, floorSig: {}, seen: [] };
+            // 世界分档、通关册、好感账、指定角色、身份锁，也都是上一档的，一并丢掉。
+            appState.loreAt = {};
+            appState.worldAt = {};
+            appState.cleared = [];
+            appState.affinityPaid = {};
+            appState.affinityPaidAt = {};
+            appState.affinityShown = {};
+            appState.pendingCast = null;
+            appState.activeWorld = '';
+            appState.homeWorld = '';
+            appState._loadedFromStorage = false;
+            console.warn('[万界快穿面板] 这是刚开的档，本地残留的旧档状态整份丢弃（不继承名册/星币/行囊/楼层指纹）');
+            try { saveState(); } catch (e) {}
+            return true;
+          }
+
           function refreshScopeIfNeeded() {
             const sc = String(chatScope() || '');
             if (sc === appState._scope) return false;
             appState = loadState(sc);
             _clearedScanned = 0;
             _lastNativeVisible = null;
+            try { dropStaleForNewChat(); } catch (e) {}
             // 只有全新档才定同步点；有存档的档一律保留原游标（失败积压要能被补回来）
             try { resetSyncCursorIfFresh(); } catch (e) { console.warn('[万界快穿面板] 同步点初始化失败', e); }
             return true;
@@ -1265,7 +1362,7 @@
             return t;
           }
 
-// 长得像不像时间。用来挡住模型把「卷2」「翡翠湾书房」「未记录」当日期回填。
+// 长得像不像时间。用来挡住模型把「卷2」「某处某某厅」「未记录」当日期回填。
           function looksLikeDate(t) {
             const s = String(t || '').trim();
             if (!s || s.length > 40) return false;
@@ -1531,13 +1628,24 @@
                 const ex = m && m.extra && m.extra.wanjie;
                 if (!ex || ex.v !== 1 || !ex.p) continue;
                 if (ex.chain !== fc.chain[i]) continue;
-                const cur = JSON.stringify(appState.player.npcList || []);
-                const old = JSON.stringify((ex.p && ex.p.npcList) || []);
-                if (cur === old && appState.player.coins === ex.p.coins) return false;
+                // 以前只比「名册 + 星币」：删掉的那一楼如果只改过世界概述、委托、副本进度，
+                // 这里会判成「没变化」直接跳过，那些信息就赖着不退。整份比对，一个字段都不放过。
+                const cur = JSON.stringify(appState.player);
+                const old = JSON.stringify(ex.p || {});
+                const curShown = JSON.stringify(appState.affinityShown || {});
+                const oldShown = JSON.stringify(ex.shown || {});
+                const curLocked = JSON.stringify(appState._lockedMask || {});
+                const oldLocked = JSON.stringify(ex.locked || {});
+                if (cur === old && curShown === oldShown && curLocked === oldLocked) return false;
                 Object.keys(appState.player).forEach(function (k) { delete appState.player[k]; });
                 Object.assign(appState.player, ex.p);
                 try { appState.affinityShown = ex.shown || {}; } catch (e) {}
+                try { appState.affinityPaid = ex.paid || {}; } catch (e) {}
                 try { appState.loreAt = ex.loreAt || appState.loreAt || {}; } catch (e) {}
+                try { appState.cleared = Array.isArray(ex.cleared) ? ex.cleared : []; } catch (e) {}
+                try { appState.choices = Array.isArray(ex.choices) ? ex.choices : []; } catch (e) {}
+                try { if (ex.forum) appState.forum = ex.forum; } catch (e) {}
+                try { appState._lockedMask = ex.locked || {}; } catch (e) {}
                 return true;
               }
               return false;
@@ -1589,7 +1697,14 @@
                 writeFloorSnapshot(Number(n), {
                   p: appState.player,
                   shown: appState.affinityShown || {},
-                  loreAt: appState.loreAt || {}
+                  paid: appState.affinityPaid || {},
+                  loreAt: appState.loreAt || {},
+                  cleared: Array.isArray(appState.cleared) ? appState.cleared : [],
+                  choices: Array.isArray(appState.choices) ? appState.choices : [],
+                  forum: appState.forum || null,
+                  // 身份锁不在 player 里。它不回退的话，人从册子上退回去了，
+                  // 注入里【搭档】还顶着他的名字，模型下一轮又把人写回正文。
+                  locked: appState._lockedMask || {}
                 });
               } catch (e) {}
               const ks = Object.keys(box).map(Number).sort(function (a, b) { return a - b; });
@@ -1696,7 +1811,10 @@
               try { if (appState.frames) delete appState.frames[nm]; } catch (e) {}
             });
             saveState();
-            try { showToast('已撤下正文里不存在的人：' + gone.join('、')); } catch (e) {}
+            // 这里以前会弹「已撤下正文里不存在的人」。它每次开面板都会跑，
+            // 抓到的是上一档的残留也会报，玩家看到的就是一个不知从哪冒出来的弹窗。
+            // 撤人照撤，只是不再跳出来说话。
+            console.warn('[万界快穿面板] 撤下正文里不存在的人：' + gone.join('、'));
             return gone.length;
           }
 
@@ -1775,6 +1893,17 @@
             return gone;
           }
 
+          // 这一档面板一次都没同步过：游标是初始值，没有楼层指纹，没有已读记录。
+          // 这种档里任何"比对楼层""按正文核名"的动作都没有比对对象，
+          // 硬跑只会拿别的档留下的东西去撤，撤完还弹一句玩家看不懂的话。
+          function isUntouchedScope() {
+            const s = ensureSyncState();
+            if (Number(s.lastIdx) >= 0) return false;
+            if (s.floorSig && typeof s.floorSig === 'object' && Object.keys(s.floorSig).length) return false;
+            if (Array.isArray(s.seen) && s.seen.length) return false;
+            return true;
+          }
+
           function collectNewSegments() {
             const s = ensureSyncState();
             const all = chatSegments();
@@ -1787,6 +1916,7 @@
             let _audited = false;
             let _dirtyFloors = [];
             try {
+              if (isUntouchedScope()) throw new Error('blank-scope');
               try { syncFromFloors(); } catch (e) {}
               try { migrateSinceIdx(); } catch (e) {}
               const _au = auditFloors();
@@ -2109,6 +2239,8 @@
               'tag 只有三个值：伪主角（气运之子，主线压的就是他）、原主角（原男主原女主）、{{char}}（跟随穿越的那位）。' +
               '分不清是哪一个就留空，留空这个人就不会进册子。宁可漏，不许硬塞一个最近似的。' +
               '如果这一轮刚进副本，册子上的人只有名字和脾性，身份、场域、所在地一律按新世界重写，不许沿用主世界的公司、职务、城市：那些东西在这个世界不存在。' +
+              '人和地方都必须长在当下这一轮所在的世界里：role、location、zone 只能来自这个世界的设定与 lore.zones，别处世界的地名、住处、机构、头衔一个字都不许搬进来，名字像也不行。' +
+              'location 拿不准就照 lore.zones 里最近的那个写，还拿不准就留空；留空比编一个别处的地名强。' +
               'affinity 是好感 0~100，只有伪主角不给，其余人都要给。第一次照面最多给到 10；涨一分都要有正文里指得出来的具体举动，没实质进展就原样照抄上一次，绝不许因为聊了几句、给个好脸就跳到 50 以上。' +
               'zone 填他此刻所在的场域，必须从 lore.zones 里挑一个，挑不到就按最接近的填。' +
               'sys.sysLine 是 001 看到这一轮最想吐槽的一句话，30 字内，可以阴阳、可以刻薄，不许是夸奖，不许解释剧情，凑不出就留空。' +
@@ -2399,7 +2531,7 @@
                   p._idLocked = !!p.userMask;
                 }
                 try { appState.affinityShown = {}; } catch (e) {}
-                try { p.lore = (appState.loreAt || {})[_wd] || {}; } catch (e) { p.lore = {}; }
+                try { p.lore = (appState.loreAt || {})[findWorldKey(_wd)] || {}; } catch (e) { p.lore = {}; }
                 appState.activeWorld = _wd;
               }
               p._lastWorld = _wd;
@@ -2560,7 +2692,10 @@
 
               // ⑦ 世界档案（锁定后不再被覆盖）
               if (o.lore && typeof o.lore === 'object' && o.lore.world && !(appState.flags && appState.flags.loreLocked)) {
-                const _prevZones = (p.lore && Array.isArray(p.lore.zones)) ? p.lore.zones : [];
+                // 只有还在同一个世界里，才允许沿用上一轮的场域清单。
+                // 刚换过世界就沿用，等于把上一个世界的场域原样搬进新副本，
+                // 人就会被安排住进上一个世界的地名里。
+                const _prevZones = (_sameWorld && p.lore && Array.isArray(p.lore.zones)) ? p.lore.zones : [];
                 p.lore = {
                   world: String(o.lore.world || '').trim(),
                   fault: String(o.lore.fault || '').trim(),
@@ -3093,6 +3228,7 @@
               if (lore.end) txt += '走向：' + lore.end + '\n';
               if (Array.isArray(lore.zones) && lore.zones.length) {
                 txt += '场域：' + lore.zones.join('、') + '\n';
+                txt += '边界：这个世界的人和地就在上面这些里面。别处的人、别处的地名、别处的住处不许搬进来，这个世界的人也不住别处。\n';
               }
               txt += '\n';
               const _line = function (n) {
@@ -3831,7 +3967,7 @@
               /* 世界概述卡头 */
               .st-wh-lore-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; letter-spacing: 1px; color: var(--wh-text-sub); margin-bottom: 4px; }
               /* 通用头像选择浮层 */
-              .st-wh-av-layer { position: fixed; inset: 0; z-index: 2147483660; background: rgba(35,18,4,.5); display: flex; align-items: center; justify-content: center; padding: 16px; }
+              .st-wh-av-layer { position: fixed; inset: 0; z-index: 2147483640; background: rgba(35,18,4,.5); display: flex; align-items: center; justify-content: center; padding: 16px; }
               .st-wh-av-pop { width: 100%; max-width: 330px; background: var(--wh-surface); border: 2px solid var(--wh-text); border-radius: 6px; padding: 11px; box-shadow: 0 8px 26px rgba(0,0,0,.35); }
               .st-wh-av-title { font-size: 12px; color: var(--wh-ink); font-weight: bold; margin-bottom: 8px; }
               .st-wh-av-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
@@ -3847,7 +3983,7 @@
               .st-wh-frame.f-rank2 { border: 2px solid #9aa5b1; box-shadow: inset 0 0 4px rgba(154,165,177,.45); }
               .st-wh-npc-edit { flex: 0 0 auto; width: 22px; height: 22px; line-height: 20px; text-align: center; border-radius: 4px; border: 1px solid var(--wh-chip-bd); background: var(--wh-chip-bg); color: var(--wh-text2); font-size: 12px; cursor: pointer; padding: 0; }
               .st-wh-npc-edit:active { background: var(--wh-chip-gold-bg); }
-              .st-wh-npcedit-ov { position: fixed; inset: 0; z-index: 99999; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+              .st-wh-npcedit-ov { position: fixed; inset: 0; z-index: 2147483641; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
               .st-wh-npcedit { width: 100%; max-width: 420px; max-height: 84vh; overflow: auto; background: var(--wh-surface, #fff); border: 2px solid var(--wh-text2, #8a7a66); border-radius: 8px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
               .st-wh-npcedit-hd { padding: 10px 12px; font-weight: bold; border-bottom: 1px solid var(--wh-chip-bd, #d8cbb8); }
               .st-wh-npcedit-bd { padding: 8px 12px; }
@@ -3865,7 +4001,7 @@
               #st-wh-pixel-toast {
                 position: fixed; top: 24px; left: 50%; transform: translate(-50%, -160%);
                 opacity: 0; visibility: hidden;
-                z-index: 2147483647;
+                z-index: 2147483670;
                 background: linear-gradient(180deg, var(--wh-chip-bg) 0%, var(--wh-border-mute) 100%);
                 border: 3px solid var(--wh-ink);
                 box-shadow: inset 0 0 0 2px var(--wh-text2), 0 6px 0 var(--wh-ink2), 0 8px 16px rgba(0,0,0,.45);
@@ -3891,7 +4027,7 @@
               #st-wh-pixel-toast.show { top: 24px; transform: translate(-50%, 0); opacity: 1; visibility: visible; }
 
               #st-wh-float-ball {
-                position: fixed; z-index: 2147483640; width: 40px; height: 40px;
+                position: fixed; z-index: 2147483600; width: 40px; height: 40px;
                 background: radial-gradient(circle at 32% 28%, var(--wh-chip-bg) 0%, var(--wh-chip-bg) 52%, var(--wh-brown-mid) 100%);
                 border: 2px solid var(--wh-ink);
                 box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 2px 0 var(--wh-ink2), 0 4px 10px rgba(0,0,0,.32);
@@ -3912,9 +4048,12 @@
               #st-wh-float-ball .ball-icon { font-size: 17px; line-height: 1; pointer-events: none; }
               #st-wh-float-ball .ball-label { display: none; }
 
+              /* 【层级表】新加浮层一律照这个排，不要再各自写死一个数：
+                 3600 悬浮球 · 3610 面板本体 · 3640 头像/头像框选择层 ·
+                 3641 人物编辑层 · 3670 顶部提示。盖不住或者反过来压住面板，就是没照这张表。 */
               #st-wh-modal-wrap {
                 position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
-                z-index: 2147483645; width: 840px; max-width: 95vw; height: 620px; max-height: 89vh;
+                z-index: 2147483610; width: 840px; max-width: 95vw; height: 620px; max-height: 89vh;
                 background: var(--wh-shell); border: 3px solid var(--wh-text-sub);
                 box-shadow: inset 0 0 0 1px var(--wh-border), inset 0 2px 0 rgba(255,230,190,.35), 0 5px 16px rgba(60,25,0,.34);
                 border-radius: 8px; display: none; flex-direction: column;
@@ -5126,8 +5265,38 @@
           // 该把状态存进哪个世界的桶里。这个判断绝不能靠 '__home' 兜底——
           // 一旦世界名没抽到就用 '__home' 接，副本里的人就被存进主世界那一档，
           // 副本男主会顶着主世界的身份一直挂着。当前在哪个世界，是进去那一刻记下的。
+          // 世界名是模型写的自由文本，同一个世界这轮叫「A」、下轮叫「A·B」是常事。
+          // 桶键按原字存，就会变成两个世界：回这个副本时读不到自己那一档（概述空），
+          // 或者读到另一档去。这里统一归一化后再找桶。
+          function nwKey(x) {
+            return String(x || '').replace(/[\s·・\-—_－（）()【】\[\]：:，,。.、!！?？"“”'']/g, '');
+          }
+          function findWorldKey(name) {
+            const raw = String(name || '').trim();
+            if (!raw) return '';
+            const pools = [appState.loreAt || {}, appState.worldAt || {}];
+            for (let i = 0; i < pools.length; i++) if (pools[i][raw]) return raw;
+            const k = nwKey(raw);
+            if (!k) return raw;
+            for (let i = 0; i < pools.length; i++) {
+              const ks = Object.keys(pools[i]);
+              for (let j = 0; j < ks.length; j++) if (nwKey(ks[j]) === k) return ks[j];
+            }
+            // 一方是另一方的前半截（加了个后缀），认作同一个世界
+            for (let i = 0; i < pools.length; i++) {
+              const ks = Object.keys(pools[i]);
+              for (let j = 0; j < ks.length; j++) {
+                const a = nwKey(ks[j]);
+                if (!a || !k) continue;
+                if (k.indexOf(a) === 0 && k.length - a.length <= 6) return ks[j];
+                if (a.indexOf(k) === 0 && a.length - k.length <= 6) return ks[j];
+              }
+            }
+            return raw;
+          }
+
           function worldBucket(fallback) {
-            const w = String(fallback || '').trim();
+            const w = String(findWorldKey(fallback) || '').trim();
             if (w) return w;
             const p = appState.player;
             if (p && p.inst) return String(appState.activeWorld || p.world || '__inst');
@@ -5136,9 +5305,15 @@
 
           function saveWorldSlice(w) {
             try {
-              const key = String(w || '__home');
+              const key = String(findWorldKey(w) || '__home');
               if (!key) return false;
               const p = appState.player;
+              // 付费好感是「我知道这个人的内情」，换世界就作废：同名的人在另一个世界是另一个人。
+              // 但回家要还回来，所以按世界分账存，不是清掉。
+              try {
+                if (!appState.affinityPaidAt || typeof appState.affinityPaidAt !== 'object') appState.affinityPaidAt = {};
+                appState.affinityPaidAt[key] = JSON.parse(JSON.stringify(appState.affinityPaid || {}));
+              } catch (e) {}
               const bk = appState.worldAt && typeof appState.worldAt === 'object'
                 ? appState.worldAt : (appState.worldAt = {});
               const o = {};
@@ -5150,7 +5325,7 @@
 
           function loadWorldSlice(w) {
             try {
-              const key = String(w || '__home');
+              const key = String(findWorldKey(w) || '__home');
               const bk = appState.worldAt;
               if (!bk || typeof bk !== 'object') return false;
               const raw = bk[key];
@@ -5159,6 +5334,11 @@
               if (!o) return false;
               const p = appState.player;
               WORLD_FIELDS.forEach(function (k) { if (o[k] !== undefined) p[k] = o[k]; });
+              // 回到这个世界，这个世界的付费账也一并装回来；别的世界的账留在分档里，不许混进来
+              try {
+                const paidAt = appState.affinityPaidAt || {};
+                appState.affinityPaid = JSON.parse(JSON.stringify(paidAt[key] || {}));
+              } catch (e) {}
               return true;
             } catch (e) { return false; }
           }
@@ -5181,7 +5361,8 @@
             // 否则首页永远是「未建立」，玩家看不出自己现在人在哪。
             try {
               const _bk = appState.loreAt || {};
-              p.lore = _bk[opts.toWorld || '__home'] || {};
+              const _lk = findWorldKey(opts.toWorld || '__home');
+              p.lore = _bk[_lk] || {};
             } catch (e) { p.lore = {}; }
             p.limitedItems = [];
             // 场景与马甲属于上一个世界的残留：不清就会在新副本第一轮继续显示上个世界的地点、
@@ -5772,7 +5953,7 @@
             // 删楼之后玩家第一件事就是打开面板看。这里先按正文核一遍名册，
             // 名字在正文里一个字都找不到的人直接撤下，不等下一轮同步。
             try {
-              if (!renderAllViews._pruning) {
+              if (!renderAllViews._pruning && !isUntouchedScope()) {
                 renderAllViews._pruning = true;
                 // 先按楼层链把状态落到「最后一条还完整的楼」上：删楼之后，
                 // 这一步本身就会把人、钱、行囊一起退回删除位置之前。
@@ -6239,7 +6420,10 @@
             const npcBox = hostDoc.getElementById('st-wh-npc-list');
             const mapBox = hostDoc.getElementById('st-wh-npc-map');
             // 渲染前再归一化一遍 tag：老存档的旧档位名不用等下一轮就该对上。
-            const list = (npcBox || mapBox)
+            // 名册只在副本里开。没进副本世界，这张册子就没有意义——
+            // 主世界不该有人被收进来，收了也不给看。
+            const _inInstance = p.inst === true;
+            const list = (npcBox || mapBox) && _inInstance
               ? (Array.isArray(p.npcList) ? p.npcList.map(sanitizeNpc).filter(function (n) {
                   if (!n || !n.name || !String(n.tag || '').trim()) return false;
                   // 登场一个，名册才多一个。没登场的人不进册子，一张卡也不留。
@@ -6250,8 +6434,13 @@
             const gpsOn = !!(appState.flags && appState.flags.gps);
             if (npcBox) {
               if (!list.length) {
-                npcBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">册子还是空的。等这一程里出现第一个值得记住的人。</div>';
-                if (mapBox) mapBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">地图上还没有人。</div>';
+                if (!_inInstance) {
+                  npcBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">名册还没开。进了副本世界才会开启。</div>';
+                  if (mapBox) mapBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">还没进副本，地图不显示人。</div>';
+                } else {
+                  npcBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">册子还是空的。等这一程里出现第一个值得记住的人。</div>';
+                  if (mapBox) mapBox.innerHTML = '<div class="st-wh-card" style="color:var(--wh-text2);">地图上还没有人。</div>';
+                }
               } else {
                 const lockTip = hostDoc.getElementById('st-wh-npc-lock-tip');
                 if (lockTip) lockTip.style.display = gpsOn ? 'none' : 'block';
@@ -6342,10 +6531,13 @@
                           '<span class="st-wh-npc-name' + (dead ? ' dead' : '') + '">' + esc(n.name || '未知') + '</span>' +
                           (gpsOn ? '<span class="st-wh-npc-rel ' + relCls + '">' + relWord + '</span>' : '') +
                         '</div>' +
-                        '<div class="st-wh-npc-role">' + esc(n.role || '身份不明') +
-                          ' <span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(gone ? '不在场' : '在场') + '</span></div>' +
-                        '<div class="st-wh-npc-badges">' + badges(n) + '</div>' +
-                        affHtml(n) +
+                        (gpsOn
+                          ? ('<div class="st-wh-npc-role">' + esc(n.role || '身份不明') +
+                              ' <span class="' + (gone ? 'st-wh-npc-gone' : 'st-wh-npc-here') + '">' + esc(gone ? '不在场' : '在场') + '</span></div>' +
+                              '<div class="st-wh-npc-badges">' + badges(n) + '</div>' +
+                              affHtml(n))
+                          : ('<div class="st-wh-npc-badges">' + badges(n) + '</div>' +
+                              '<div class="st-wh-npc-locked-tip">其余信息未解锁</div>')) +
                       '</div>' +
                       '<button type="button" class="st-wh-npc-edit" data-edit="' + esc(n.name || '') + '" title="编辑这个人">✎</button>' +
                       '<span class="st-wh-npc-more">▾</span>' +
