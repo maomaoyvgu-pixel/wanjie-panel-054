@@ -1,5 +1,5 @@
 /* ============================================================
- * 万界快穿系统面板 v1.2.1 —— SillyTavern 扩展版
+ * 万界快穿系统面板 v1.2.5 —— SillyTavern 扩展版
  * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
  * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
  * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.2.1';
+          const VER = '1.2.5';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -340,10 +340,12 @@
               if (p.loreAt && typeof p.loreAt === 'object') out.loreAt = Object.assign({}, p.loreAt);
               if (p.lockedMask && typeof p.lockedMask === 'object') out._lockedMask = Object.assign({}, p.lockedMask);
               if (p.worldAt && typeof p.worldAt === 'object') out.worldAt = Object.assign({}, p.worldAt);
+              if (p.worldIndex && typeof p.worldIndex === 'object') out.worldIndex = Object.assign({}, p.worldIndex);
               if (p.activeWorld) out.activeWorld = String(p.activeWorld);
               if (p.homeWorld) out.homeWorld = String(p.homeWorld);
               if (p.pendingCast) out.pendingCast = p.pendingCast;
             }
+            try { normalizeWorldIndex(out); } catch (e) {}
             if (!out.avatars || typeof out.avatars !== 'object') out.avatars = {};
             if (!out.frames || typeof out.frames !== 'object') out.frames = {};
             if (!out.flags || typeof out.flags !== 'object') out.flags = { bound: false };
@@ -360,6 +362,7 @@
 
           let appState = loadState(chatScope());
           try { dropStaleForNewChat(); } catch (e) {}
+          try { selfHealInstanceFlag(); } catch (e) {}
 
           function addPending(text, tag) {
             if (!Array.isArray(appState.pending)) appState.pending = [];
@@ -891,6 +894,7 @@
               loreAt: appState.loreAt || {},
               lockedMask: appState._lockedMask || {},
               worldAt: appState.worldAt || {},
+              worldIndex: appState.worldIndex || {},
               activeWorld: appState.activeWorld || '',
               homeWorld: appState.homeWorld || '',
               pendingCast: appState.pendingCast || null,
@@ -993,6 +997,7 @@
             // 世界分档、通关册、好感账、指定角色、身份锁，也都是上一档的，一并丢掉。
             appState.loreAt = {};
             appState.worldAt = {};
+            appState.worldIndex = {};
             appState.cleared = [];
             appState.affinityPaid = {};
             appState.affinityPaidAt = {};
@@ -1006,6 +1011,27 @@
             return true;
           }
 
+          // 上一版会把主世界误判成「已在副本中」，罗盘就锁死了。
+          // 判断一笔是真的在副本里：进副本那一刻一定记过 activeWorld。
+          // 没有这个记录，也没有任何副本内容，就只是误判，直接翻回来。
+          function selfHealInstanceFlag() {
+            try {
+              const p = appState.player;
+              if (!p || p.inst !== true) return false;
+              if (String(appState.activeWorld || '').trim()) return false;
+              if (p.lore && p.lore.world) return false;
+              if (Array.isArray(p.npcList) && p.npcList.length) return false;
+              if (Array.isArray(appState.cleared) && appState.cleared.length) return false;
+              p.inst = false;
+              if (!p.world || p.world === '暂未进入副本') p.world = '暂未进入副本';
+              p._lastWorld = '';
+              appState.pendingEnter = false;
+              console.warn('[万界快穿面板] 状态位是「在副本中」，但没有任何进过副本的记录，已纠正为主世界');
+              try { saveState(); } catch (e) {}
+              return true;
+            } catch (e) { return false; }
+          }
+
           function refreshScopeIfNeeded() {
             const sc = String(chatScope() || '');
             if (sc === appState._scope) return false;
@@ -1013,6 +1039,7 @@
             _clearedScanned = 0;
             _lastNativeVisible = null;
             try { dropStaleForNewChat(); } catch (e) {}
+            try { selfHealInstanceFlag(); } catch (e) {}
             // 只有全新档才定同步点；有存档的档一律保留原游标（失败积压要能被补回来）
             try { resetSyncCursorIfFresh(); } catch (e) { console.warn('[万界快穿面板] 同步点初始化失败', e); }
             return true;
@@ -2460,8 +2487,23 @@
               // 那个名字是绑定那一刻记下来的，不是写死的常量。
               const _nw0 = function (s2) { return String(s2 || '').replace(/[\s·・\-—_－（）()【】\[\]：:，,。.、]/g, ''); };
               const _hw = String(appState.homeWorld || '').trim();
-              const _isHome = !_wd || _wd === '暂未进入副本' || _wd === '原世界' || (!!_hw && _nw0(_wd) === _nw0(_hw));
-              p.inst = !_isHome;
+              // 「在不在副本里」只由两件事决定：玩家点了开副本，或者回到了自己的家。
+              // 正文里抽出来的那个世界名只是文字，不参与判定—
+              // 靠它猜是上一版最大的错：玩家一步都没走出去，模型随口写个名字，就被判成在副本里，罗盘当场锁死。
+              const _wentHome = !_wd || _wd === '暂未进入副本' || _wd === '原世界' || (!!_hw && _nw0(_wd) === _nw0(_hw));
+              if (appState.pendingExit) {
+                // 玩家点了「结算脱离」。回家这件事由这个动作决定，不用等模型把世界名写对——
+                // 它要是写成「刚刚离开的那座城」，等名字的判定就永远回不去，罗盘一直锁着。
+                p.inst = false;
+                appState.pendingExit = false;
+              } else if (appState.pendingEnter) {
+                p.inst = true;
+                appState.pendingEnter = false;
+              } else if (p.inst && _wentHome) {
+                p.inst = false;
+              } else if (!p.inst) {
+                p.inst = false;
+              }
               // 在主世界待着的时候，把这个世界名记成「家」。副本里不记，免得把副本名记成家。
               // 只有真在主世界、而且这个名字跟「当前所处副本」不是同一个，才记成家。
               // 否则某轮抽到一个副本名、又恰好判成 !inst，就会把副本名当成家，之后回家判定全错。
@@ -2531,7 +2573,7 @@
                   p._idLocked = !!p.userMask;
                 }
                 try { appState.affinityShown = {}; } catch (e) {}
-                try { p.lore = (appState.loreAt || {})[findWorldKey(_wd)] || {}; } catch (e) { p.lore = {}; }
+                try { p.lore = (appState.loreAt || {})[String(worldIdOf(_wd, false) || '')] || {}; } catch (e) { p.lore = {}; }
                 appState.activeWorld = _wd;
               }
               p._lastWorld = _wd;
@@ -2706,7 +2748,8 @@
                 };
                 // 按世界名分档存一份，回家再回来时概述还在
                 if (!appState.loreAt) appState.loreAt = {};
-                appState.loreAt[p.inst ? String(appState.activeWorld || p.world || '__inst') : String(appState.homeWorld || '__home')] = p.lore;
+                const _lw = p.inst ? String(appState.activeWorld || p.world || '__inst') : String(appState.homeWorld || '__home');
+                appState.loreAt[String(worldIdOf(_lw, true) || '__home')] = p.lore;
               }
 
               // ⑧ 人物册：按名字合并，本轮没提到的不删，只标 stale；上限 8
@@ -5271,6 +5314,63 @@
           function nwKey(x) {
             return String(x || '').replace(/[\s·・\-—_－（）()【】\[\]：:，,。.、!！?？"“”'']/g, '');
           }
+          // 每个世界一个固定编号（w1、w2…），世界名只是给人看的标签。
+          // 名字是模型写的自由文本，这轮叫「A」下轮叫「A·B」很正常；编号不会变。
+          // 三本账（概述、分档、付费内情）都用这个编号当键，改名字不会丢档，也不会串到别的世界。
+          function worldIdOf(name, create) {
+            const raw = String(name || '').trim();
+            if (!raw) return '';
+            const idx = (appState.worldIndex && typeof appState.worldIndex === 'object') ? appState.worldIndex : (appState.worldIndex = {});
+            if (raw === '__home') return '__home';
+            for (const k in idx) if (String(idx[k]) === raw) return k;
+            const k2 = nwKey(raw);
+            if (!k2) return '';
+            for (const k in idx) if (nwKey(idx[k]) === k2) return k;
+            for (const k in idx) {
+              const a = nwKey(idx[k]);
+              if (!a) continue;
+              if (k2.indexOf(a) === 0 && k2.length - a.length <= 6) return k;
+              if (a.indexOf(k2) === 0 && a.length - k2.length <= 6) return k;
+            }
+            if (!create) return '';
+            let n = 1;
+            while (idx['w' + n]) n++;
+            const id = 'w' + n;
+            idx[id] = raw;
+            return id;
+          }
+
+          // 老档的三本账是按世界名当键存的，这里一次性搬到编号上。
+          function normalizeWorldIndex(st) {
+            try {
+              if (!st.worldIndex || typeof st.worldIndex !== 'object') st.worldIndex = {};
+              const idx = st.worldIndex;
+              const byName = function (nm) {
+                const raw = String(nm || '').trim();
+                if (!raw) return '';
+                if (raw === '__home') return '__home';
+                for (const k in idx) if (String(idx[k]) === raw) return k;
+                const k2 = nwKey(raw);
+                for (const k in idx) if (nwKey(idx[k]) === k2) return k;
+                let n = 1;
+                while (idx['w' + n]) n++;
+                idx['w' + n] = raw;
+                return 'w' + n;
+              };
+              ['loreAt', 'worldAt', 'affinityPaidAt'].forEach(function (bk) {
+                const box = st[bk];
+                if (!box || typeof box !== 'object') return;
+                const out = {};
+                Object.keys(box).forEach(function (k) {
+                  const id = byName(k) || k;
+                  out[id] = box[k];
+                });
+                st[bk] = out;
+              });
+              return true;
+            } catch (e) { return false; }
+          }
+
           function findWorldKey(name) {
             const raw = String(name || '').trim();
             if (!raw) return '';
@@ -5305,7 +5405,7 @@
 
           function saveWorldSlice(w) {
             try {
-              const key = String(findWorldKey(w) || '__home');
+              const key = String(worldIdOf(w, true) || '__home');
               if (!key) return false;
               const p = appState.player;
               // 付费好感是「我知道这个人的内情」，换世界就作废：同名的人在另一个世界是另一个人。
@@ -5325,7 +5425,8 @@
 
           function loadWorldSlice(w) {
             try {
-              const key = String(findWorldKey(w) || '__home');
+              const key = String(worldIdOf(w, false) || (String(w || '') === '__home' ? '__home' : ''));
+              if (!key) return false;
               const bk = appState.worldAt;
               if (!bk || typeof bk !== 'object') return false;
               const raw = bk[key];
@@ -5361,7 +5462,7 @@
             // 否则首页永远是「未建立」，玩家看不出自己现在人在哪。
             try {
               const _bk = appState.loreAt || {};
-              const _lk = findWorldKey(opts.toWorld || '__home');
+              const _lk = String(worldIdOf(opts.toWorld || '__home', false) || '__home');
               p.lore = _bk[_lk] || {};
             } catch (e) { p.lore = {}; }
             p.limitedItems = [];
@@ -6258,6 +6359,8 @@
                     // 关键：状态位不翻回来，罗盘永远显示「已在副本中」
                     appState.player.inst = false;
                     appState.player._lastWorld = '';
+                    appState.pendingEnter = false;
+                    appState.pendingExit = false;
                     saveState();
                     renderAllViews();
                     showToast('🔓 已解锁，可以挑世界了');
@@ -6267,7 +6370,7 @@
                 if (sb) {
                   sb.onclick = function () {
                     armSettle(this, function () {
-                      sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 返回主世界进入副本前的那一秒', true);
+                      (appState.pendingExit = true, sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 返回主世界进入副本前的那一秒', true));
                     });
                   };
                 }
@@ -7629,13 +7732,14 @@
               const pp = PLACEMENTS_LIST[Math.floor(Math.random() * PLACEMENTS_LIST.length)];
               // 「自定义」要靠玩家自己写设定，随机会抽出个空指令，排除掉
               const gg = GENRES_LIST[Math.floor(Math.random() * (GENRES_LIST.length - 1))];
+              appState.pendingEnter = true;
               sendAndTriggerAI('[进入新副本]\n[世界]: ' + rw.name + '\n[记忆模式]: ' + appState.player.mode + '\n[宿命关系]: ' + rr.name + '\n[落点]: ' + pp.name + '\n[原作类型]: ' + gg.name, true, { onSent: markBound });
             };
 
             const quickExitBtn = modal.querySelector('#st-wh-quick-exit');
             if (quickExitBtn) quickExitBtn.onclick = function () {
               armSettle(this, function () {
-                sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价（S/A/B/C）\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 无缝返回原角色卡主世界进入副本前的那一秒', true);
+                (appState.pendingExit = true, sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价（S/A/B/C）\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 无缝返回原角色卡主世界进入副本前的那一秒', true));
               });
             };
 
@@ -7679,6 +7783,9 @@
             };
             modal.querySelector('#st-wh-compass-send').onclick = function () {
               const cmd = modal.querySelector('#st-wh-compass-preview').value.trim();
+              // 记一个「这一轮是玩家主动开的副本」。没有这个凭证，抽取阶段就分不清
+              // 「刚进副本」和「本来就待在主世界」——上一版正是靠世界名猜，猜错就把主世界当成了副本。
+              appState.pendingEnter = true;
               // 先把这个世界的人排好，再发正文：面板一进来就能看见「我是谁、这里都有谁」
               try {
                 const _w = selectedCompass.world || appState.player.world || '新世界';
@@ -7737,7 +7844,7 @@
             const questSettleBtn = modal.querySelector('#st-wh-quest-settle');
             if (questSettleBtn) questSettleBtn.onclick = function () {
               armSettle(this, function () {
-                sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 返回主世界进入副本前的那一秒', true);
+                (appState.pendingExit = true, sendAndTriggerAI('[结算脱离副本]\n[结算]: 发放星币与结算评价\n[清理]: 清点行囊，东西都带走，不要演道具消失\n[去向]: 返回主世界进入副本前的那一秒', true));
               });
             };
 
