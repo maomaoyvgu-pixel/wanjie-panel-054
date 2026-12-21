@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.4.7';
+          const VER = '1.4.8';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -91,12 +91,13 @@
               mainQuestProgress: '0',
               mainQuestReward: '0/100',
               desire: '',
-              // 原主执念的判定：每轮由抽取器给结论+依据，玩家也能一键改。
-              // 以前这件事没有任何人管——结算时模型可能压根不提，玩家永远不知道自己算不算完成。
-              desireDone: '',        // '' 未判定 / 'yes' 已达成 / 'no' 未达成
+                          // 原主执念的进度：每轮由抽取器自己判，玩家不参与。
+              // 只走五档 0/25/50/75/100，满 100 才算达成；只许往上走，不许倒回。
+              desirePct: '',         // '' 未判定 / 0 / 25 / 50 / 75 / 100
+              desireDone: '',        // 由 desirePct 推出来：100 是 'yes'，其余是 ''
               desireWhy: '',         // 判定依据，必须指到正文里的具体事
               desireAt: -1,          // 在第几楼判定的
-              desireBy: '',          // 'api' 模型判的 / 'user' 玩家自己点的
+              desireBy: '',          // 谁判的（现在恒为 'api'；'user' 只留给旧存档）
               hp: '100',
               sp: '100',
               cond: '正常',
@@ -502,7 +503,15 @@
             if (prevHome) { try { saveWorldSlice('__home'); } catch (e) {} }
             z.mode = 'inst';
             z.world = w;
-            z.since = Number(s.lastIdx) >= 0 ? Number(s.lastIdx) : (function () {
+            // since 记的是「进副本之后落地的那一楼」，不是「进之前在看的最后一楼」。
+            // 以前记的是后者：玩家删掉进副本的那几楼，最后一楼退回到进入之前的同一楼，
+            // since 跟它相等，撤销条件（since > last）永远不成立，面板就赖在副本里。
+            // 现在先留空，等第一楼副本正文真的读进来了再钉上；没钉上就说明还没落地，不许撤。
+            z.since = -1;
+            z.sinceVer = 2;
+            // 先在「进副本时看到的最后一楼」上留个临时锚点：万一第一楼副本正文还没落地，
+            // 玩家就把最后那楼删了，也能认出来「起点没了」，不至于傻等在副本里。
+            z.enterAt = Number(s.lastIdx) >= 0 ? Number(s.lastIdx) : (function () {
               const all = chatSegments();
               return all.length ? all[all.length - 1].idx : -1;
             })();
@@ -1283,7 +1292,13 @@
                 try { saveState(); } catch (e) {}
                 return true;
               }
-              if (z.since >= 0) {
+              // 老存档（sinceVer 没有）的 since 记的是「进副本之前那最后一楼」，
+              // 要 +1 才是「进副本之后第一楼」；不 +1 就永远差一楼，删了也撤不掉。
+              const _sinceRaw = Number(z.since);
+              const _at = (_sinceRaw >= 0)
+                ? (_sinceRaw + (Number(z.sinceVer) === 2 ? 0 : 1))
+                : ((Number(z.enterAt) >= 0) ? Number(z.enterAt) : -1);
+              if (_at >= 0) {
                 let last = -1, knownEmpty = false;
                 try {
                   const all = chatSegments();
@@ -1295,12 +1310,19 @@
                     knownEmpty = !!(ctx0 && Array.isArray(ctx0.chat) && ctx0.chat.length === 0);
                   }
                 } catch (e) { last = -1; }
-                if (knownEmpty || (last >= 0 && z.since > last)) {
-                  console.warn('[万界快穿面板] 「进入副本」记在第 ' + z.since + ' 楼，这楼已经被删掉了，副本状态一并撤销');
-                  z.mode = 'home'; z.world = ''; z.since = -1;
+                if (knownEmpty || (last >= 0 && _at > last)) {
+                  console.warn('[万界快穿面板] 「进入副本」记在第 ' + _at + ' 楼，这楼已经被删掉了，副本状态一并撤销');
+                  z.mode = 'home'; z.world = ''; z.since = -1; z.enterAt = -1; z.sinceVer = 2;
+                  // 命令游标也一起清：不然删完楼再敲一次 [进入新副本]，楼层号比旧游标小，
+                  // 会被当成「这条命令已经办过」跳过，玩家怎么敲都进不去。
+                  z.cmdAt = -1;
                   appState.activeWorld = '';
+                  // 面板上留着的副本数据（人、世界概述、执念）也换回主世界那一份，
+                  // 不然会变成「判定在主世界、页面还在讲副本」。主世界那份没存过就什么都不动。
+                  try { loadWorldSlice('__home'); } catch (e) {}
                   ensureZone();
                   try { saveState(); } catch (e) {}
+                  try { syncLoreInjection(); } catch (e) {}
                   return true;
                 }
               }
@@ -1595,7 +1617,7 @@
             '"userMask":"我方在这个世界的具体姓名，是人名不是场合身份","userMaskTitle":"我方在这个世界长期成立的身份，如「沈家二小姐」「沈氏继承人」；当场的座位、场合身份不算","charMask":"跟随穿越的那位在这个世界的具体姓名；正文没给名字就留空","charMaskTitle":"跟随穿越的那位在这个世界长期成立的身份；当场的「宾客」「来客」不算",' +
             '"hp":"生命 0~100 纯数字","sp":"体力 0~100 纯数字","cond":"身体状态，几个字（正常/轻伤/重伤/中毒/昏迷）",' +
             '"date":"世界内日期时刻原文，如 2024年10月01日 08:00","desire":"原主执念原句，没变就照抄上一次",' +
-            '"desireDone":"原主执念到底完没完：完成为 yes，明确没完成/no 也行，这一轮看不出来就留空（等价于沿用上一次，不许猜）","desireWhy":"判定的依据，一句话，必须指出这一轮正文里的哪件事，没有依据就留空",' +
+            '"desirePct":"原主执念的完成度，只能填 0、25、50、75、100 这五个数字之一，不带百分号；按正文里实际办成到哪一步来给（一点没动是 0，办成一小半 25，过半 50，还差最后一步 75，真办成了才 100）；这一轮看不出来就照抄上一次，不许猜","desireWhy":"判定依据，一句话，必须指出这一轮正文里的哪件事；没有依据就留空",' +
             '"mainQuestTitle":"主线标题","mainQuestDesc":"这几段的进展，一句话",' +
             '"deltas":[1,0,2],' +
             '"subs":[{"desc":"已接支线","status":"进行中/可交付/已完成/已过期","reward":"奖励","due":"截止，没变就原样照抄"}],' +
@@ -2721,6 +2743,17 @@
               applySyncResult(obj, segs, snap, { noDelta: _replayMode });
               appState.holdState = false;
               s.lastIdx = segs[segs.length - 1].idx;
+              // 副本里第一楼正文落地了：把「进副本」这个决定钉在这一楼。
+              // 这一楼以后被删掉，就等于进副本这段剧情没发生过，面板要跟着退回主世界。
+              try {
+                const _z = ensureZone();
+                if (_z.mode === 'inst' && Number(_z.since) < 0 && segs.length) {
+                  _z.since = Number(segs[0].idx);
+                  _z.enterAt = -1;
+                  _z.sinceVer = 2;
+                  saveState();
+                }
+              } catch (e) {}
               // 这一楼结束时的状态留一份，锚点用「这段正文的指纹」。
               // 删掉这一楼，指纹在正文里就找不到了，面板自动退到上一份还在的。
               try { saveFloorSnap(s.lastIdx, String((segs[segs.length - 1] || {}).sig || '')); } catch (e) {}
@@ -2857,28 +2890,42 @@
               if (!isPlaceholder(_d) && isPlaceholder(p.desire)) p.desire = _d.slice(0, 150);
             }
 
-            // 执念判定：每轮都判，判完在首页写明「依据 + 第几楼」，别等结算才算账。
-            // 结算时如果一直没判过，面板会如实写「未判定」，不会替模型编一个结论。
-            if (!isPinned('desireDone') && o.desireDone !== undefined && o.desireDone !== null) {
-              const _dd = String(o.desireDone).trim().toLowerCase();
-              const _yes = /^(yes|true|1|是|已完成|完成|达成)$/.test(_dd);
-              const _no = /^(no|false|0|否|未完成|没完成|未达成)$/.test(_dd);
+            // 执念进度：这件事只有系统判，玩家不参与，也不是选项。
+            // 只走 0/25/50/75/100 五档，满 100 才算达成；只许往上走，不许倒回
+            // （模型下一轮又觉得「好像还没办成」，会把已经拿到的进度抹掉）。
+            if (!isPinned('desirePct') && !isPinned('desireDone')) {
               const _why = String(o.desireWhy || '').trim().slice(0, 80);
-              if (_yes || _no) {
-                const _cur = String(p.desireDone || '');
-                const _want = _yes ? 'yes' : 'no';
-                // 已了结的事不能倒回去：模型下一轮又觉得「好像还没完」，会把玩家已经拿到的结论抹掉。
-                const _regress = (_cur === 'yes' && _want === 'no');
-                // 只在「从没判过」或「结论前进」时落账，避免同一结论被每轮重写
-                if (_cur !== _want && !_regress) {
-                  p.desireDone = _want;
-                  p.desireWhy = _why;
+              // 老字段也认：模型偶尔还会按旧格式给 yes/no，当成 100 档处理
+              let _tier = null;
+              if (o.desirePct !== undefined && o.desirePct !== null && String(o.desirePct).trim() !== '') {
+                const _m = String(o.desirePct).match(/\d+/);
+                if (_m) {
+                  const _n = parseInt(_m[0], 10);
+                  if (!isNaN(_n)) {
+                    // 落到最近的一档，免得模型给 60、90 这种不在档上的数
+                    const _T = [0, 25, 50, 75, 100];
+                    _tier = _T.reduce(function (a, b) { return Math.abs(b - _n) < Math.abs(a - _n) ? b : a; }, 0);
+                  }
+                }
+              } else if (o.desireDone !== undefined && o.desireDone !== null) {
+                const _dd = String(o.desireDone).trim().toLowerCase();
+                if (/^(yes|true|1|是|已完成|完成|达成)$/.test(_dd)) _tier = 100;
+                else if (/^(no|false|0|否|未完成|没完成|未达成)$/.test(_dd)) _tier = 0;
+              }
+              if (_tier !== null) {
+                const _curRaw = String(p.desirePct === undefined || p.desirePct === null ? '' : p.desirePct).trim();
+                const _cur = _curRaw === '' ? null : Number(_curRaw);
+                const _next = (_cur === null || isNaN(_cur)) ? _tier : Math.max(_cur, _tier);
+                const _changed = (_cur === null || isNaN(_cur) || _next !== _cur);
+                p.desirePct = String(_next);
+                p.desireDone = _next >= 100 ? 'yes' : '';
+                if (_changed) {
                   p.desireAt = lastFloorIdx();
                   p.desireBy = 'api';
-                } else if (_why && _why !== String(p.desireWhy || '') && !_regress) {
-                  p.desireWhy = _why;   // 结论没变但依据更具体，跟着更新
+                  if (_why) p.desireWhy = _why;
+                } else if (_why && _why !== String(p.desireWhy || '')) {
+                  p.desireWhy = _why;   // 档位没变但依据更具体，跟着更新
                 }
-                if (_regress) console.warn('[万界快穿面板] 执念已判为达成，忽略这一轮的否定判定');
               }
             }
             // 数值夹紧：模型偶尔给「150」「生命 80」「−5」这类东西
@@ -4423,11 +4470,11 @@
               .st-wh-desire-box { margin-top: 11px; background: var(--wh-surface); border: 1px solid var(--wh-brown-mid); border-left: 4px solid var(--wh-text2); border-radius: 4px; padding: 7px 10px 9px; }
               .st-wh-desire-tag { display: inline-block; font-size: 10px; color: var(--wh-text); background: var(--wh-chip-gold-bg); border: 1px solid var(--wh-chip-gold-bd); border-radius: 3px; padding: 0 6px; letter-spacing: 1px; }
               .st-wh-desire-text { margin-top: 6px; font-size: 13px; color: var(--wh-ink); line-height: 1.6; }
-              .st-wh-desire-state { float: right; font-size: 10px; letter-spacing: .5px; border-radius: 3px; padding: 1px 6px;
+              /* 执念进度：只显示系统判到的那一档，没有按钮，点不了 */
+              .st-wh-desire-pct { float: right; font-size: 10px; letter-spacing: .5px; border-radius: 9px; padding: 1px 8px;
                 border: 1px solid var(--wh-chip-gold-bd); color: var(--wh-text2); background: var(--wh-chip-gold-bg); }
-              .st-wh-desire-state.on { color: #2F5D3A; border-color: #7FA88A; background: #E4F0E6; }
+              .st-wh-desire-pct.done { color: #2F5D3A; border-color: #7FA88A; background: #E4F0E6; }
               .st-wh-desire-why { margin-top: 4px; font-size: 11px; line-height: 1.6; color: var(--wh-text2); }
-              .st-wh-desire-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
               .st-wh-record-line { margin-top: 11px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
               .st-wh-npc-axis { margin: 5px 0 0; padding: 6px 0 0; border-top: 1px dashed var(--wh-chip-bd); }
@@ -5210,14 +5257,9 @@
                         <div class="st-wh-line"><span class="st-wh-k">马甲</span><span id="st-wh-home-umask">—</span></div>
                         <div class="st-wh-desire-box">
                           <span class="st-wh-desire-tag">执念</span>
-                          <span class="st-wh-desire-state" id="st-wh-home-desire-state">未判定</span>
+                          <span class="st-wh-desire-pct" id="st-wh-home-desire-pct">—</span>
                           <div class="st-wh-desire-text" id="st-wh-home-desire">未明</div>
                           <div class="st-wh-desire-why" id="st-wh-home-desire-why"></div>
-                          <div class="st-wh-desire-acts">
-                            <button type="button" class="st-wh-mini-btn" id="st-wh-desire-done">已达成</button>
-                            <button type="button" class="st-wh-mini-btn" id="st-wh-desire-undone">未达成</button>
-                            <button type="button" class="st-wh-mini-btn gray" id="st-wh-desire-reset">交给模型重判</button>
-                          </div>
                         </div>
                         <div class="st-wh-record-line">
                           <button type="button" class="st-wh-album-toggle" id="st-wh-btn-album-toggle">通关纪念册 · <span id="st-wh-home-cleared">0</span></button>
@@ -5786,7 +5828,7 @@
             'userMask', 'charMask', 'userMaskTitle', 'charMaskTitle',
             'npcList', 'lore', 'subs', 'pool', 'sale', 'limitedItems', 'qseq',
             'mainQuestTitle', 'mainQuestProgress', 'mainQuestDesc',
-            'mainQuestReward', 'mainQuestRewarded', 'desire', 'desireDone', 'desireWhy', 'desireAt', 'desireBy', 'date',
+            'mainQuestReward', 'mainQuestRewarded', 'desire', 'desirePct', 'desireDone', 'desireWhy', 'desireAt', 'desireBy', 'date',
             'hp', 'sp', 'cond', 'inst'];
 
           // 该把状态存进哪个世界的桶里。这个判断绝不能靠 '__home' 兜底——
@@ -5972,6 +6014,7 @@
             // 一律存空，不存「未明 / 暂无主线」：占位值一旦落进档案，就会被当成真数据喂回给模型，
             // 模型照抄占位值，这个字段从此再也填不上。显示层自己有兜底。
             p.desire = '';
+            p.desirePct = '';
             p.desireDone = '';
             p.desireWhy = '';
             p.desireAt = -1;
@@ -6048,7 +6091,7 @@
             const keep = { coins: p.coins, bag: p.bag, avatar: p.avatar, sys: p.sys, mode: p.mode, relation: p.relation };
             // 先把「推出来的剧情账」整份清掉
             ['scene', 'place', 'npcs', 'userMask', 'charMask', 'userMaskTitle', 'charMaskTitle',
-              'mainQuestTitle', 'mainQuestDesc', 'desire', 'date', 'lore'].forEach(function (k) { p[k] = ''; });
+              'mainQuestTitle', 'mainQuestDesc', 'desire', 'desirePct', 'desireDone', 'desireWhy', 'date', 'lore'].forEach(function (k) { p[k] = ''; });
             p.mainQuestProgress = '0';
             p.mainQuestReward = '0/100';
             p.mainQuestRewarded = false;
@@ -6854,22 +6897,20 @@
             setTxt('st-wh-home-date', (p.date || '').trim() || '未记录');
             setTxt('st-wh-home-desire', p.desire || '未明');
             try {
-              const stEl = hostDoc.getElementById('st-wh-home-desire-state');
+              const pctEl = hostDoc.getElementById('st-wh-home-desire-pct');
               const whyEl = hostDoc.getElementById('st-wh-home-desire-why');
-              const dd = String(p.desireDone || '');
-              if (stEl) {
-                stEl.className = 'st-wh-desire-state' + (dd === 'yes' ? ' on' : '');
-                stEl.textContent = dd === 'yes'
-                  ? ('已达成' + (p.desireBy === 'user' ? '（你判定）' : ''))
-                  : (dd === 'no'
-                    ? ('未达成' + (p.desireBy === 'user' ? '（你判定）' : ''))
-                    : '未判定');
+              const _raw = String(p.desirePct === undefined || p.desirePct === null ? '' : p.desirePct).trim();
+              const _pct = _raw === '' ? null : Number(_raw);
+              if (pctEl) {
+                const _has = (_pct !== null && !isNaN(_pct));
+                pctEl.className = 'st-wh-desire-pct' + (_has && _pct >= 100 ? ' done' : '');
+                // 还没判就写「未判定」，判过就只写那一档，不给选项、不给按钮
+                pctEl.textContent = _has ? (String(_pct) + '%') : '未判定';
               }
               if (whyEl) {
                 const bits = [];
                 if (p.desireWhy) bits.push('依据：' + p.desireWhy);
                 if (Number(p.desireAt) >= 0) bits.push('判于第 ' + p.desireAt + ' 楼');
-                if (!dd && p.desire && p.desire !== '未明') bits.push('每轮都会重新判断一次；也可直接点下面两个按钮定死');
                 whyEl.textContent = bits.join(' · ');
               }
             } catch (e) {}
@@ -8905,43 +8946,6 @@
               renderAllViews();
               showToast('🗑 已重置');
             };
-
-            // —— 执念判定：玩家可以自己拍板，拍完就锁，模型不再改 ——
-            (function () {
-              const setDone = function (v, label) {
-                const p = appState.player;
-                if (!p.desire || p.desire === '未明') { showToast('这个副本还没抽到执念原文，先跑一楼'); return; }
-                p.desireDone = v;
-                p.desireBy = 'user';
-                p.desireWhy = '玩家自己判定的（' + label + '）';
-                p.desireAt = (function () {
-                  try { const all = chatSegments(); return all.length ? all[all.length - 1].idx : -1; } catch (e) { return -1; }
-                })();
-                setPin('desireDone', v);
-                saveState();
-                try { commitCurrentStateToFloor(); } catch (e) {}
-                try { renderAllViews(); } catch (e) {}
-                try { syncLoreInjection(); } catch (e) {}
-                showToast(v === 'yes' ? '✅ 记为已达成（已锁）' : '❌ 记为未达成（已锁）');
-              };
-              const d1 = modal.querySelector('#st-wh-desire-done');
-              const d2 = modal.querySelector('#st-wh-desire-undone');
-              const d3 = modal.querySelector('#st-wh-desire-reset');
-              if (d1) d1.onclick = function () { setDone('yes', '已达成'); };
-              if (d2) d2.onclick = function () { setDone('no', '未达成'); };
-              if (d3) d3.onclick = function () {
-                const p = appState.player;
-                p.desireDone = '';
-                p.desireWhy = '';
-                p.desireAt = -1;
-                p.desireBy = '';
-                clearPin('desireDone');
-                saveState();
-                try { renderAllViews(); } catch (e) {}
-                try { syncLoreInjection(); } catch (e) {}
-                showToast('已解锁，下一轮交给模型重新判断');
-              };
-            })();
 
             // —— 雷达页上的判定条：任何人都能在这一页一眼看到「面板认为我在哪」，并一键掰回来 ——
             (function () {
