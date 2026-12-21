@@ -6,7 +6,7 @@
   "js": "index.js?ver=1.6.2",
   "css": "style.css?ver=1.6.2",
   "author": "你",
-  "version": "1.6.3",
+  "version": "1.7.5",
   "homePage": "https://github.com/maomaoyvgu-pixel/wanjie-panel-054",
   "auto_update": false,
   "minimum_client_version": "1.12.0"

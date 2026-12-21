@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.6.3';
+          const VER = '1.7.5';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -137,6 +137,8 @@
             player: defaultPlayer(),
             avatars: {},
               frames: {},
+            // 随机禁选：一键随机时跳过这里列出的项
+            compassBan: { world: [], relation: [], placement: [], genre: [] },
             flags: { bound: false },
             pending: [],
             choices: [],
@@ -198,11 +200,16 @@
 
           const PLACEMENTS_LIST = [
             { id: 'p1', icon: '🩸', name: '最大反派' },
-            { id: 'p2', icon: '🛡️', name: '主角阵营' },
-            { id: 'p3', icon: '🌙', name: '原男主的白月光' },
-            { id: 'p4', icon: '✨', name: '原女主的白月光' },
-            { id: 'p5', icon: '🥊', name: '挨打的炮灰配角' },
-            { id: 'p6', icon: '👤', name: '路人背景板' }
+            { id: 'p2', icon: '🛡️', name: '原主角阵营' },
+            { id: 'p3', icon: '🥊', name: '挨打的炮灰配角' },
+            { id: 'p4', icon: '👤', name: '路人背景板' },
+            { id: 'p5', icon: '🧷', name: '反派的眼线' },
+            { id: 'p6', icon: '🧹', name: '原主角的下属 / 上级 / 同事' },
+            { id: 'p7', icon: '🌙', name: '原男主的白月光 / 暗恋对象' },
+            { id: 'p8', icon: '✨', name: '原女主的白月光 / 暗恋对象' },
+            { id: 'p9', icon: '💍', name: '原男主的妻子 / 未婚妻' },
+            { id: 'p10', icon: '💔', name: '原男主的前妻 / 前任' },
+            { id: 'p11', icon: '🐦', name: '原男主的情妇 / 金丝雀 / 白月光替身' }
           ];
 
           // 原作类型：这个副本的原世界本身是哪种文（取向 + 尺度），不是玩家自己的感情走向
@@ -386,6 +393,7 @@
             try { normalizeWorldIndex(out); } catch (e) {}
             if (!out.avatars || typeof out.avatars !== 'object') out.avatars = {};
             if (!out.frames || typeof out.frames !== 'object') out.frames = {};
+            if (!out.compassBan || typeof out.compassBan !== 'object') out.compassBan = { world: [], relation: [], placement: [], genre: [] };
             if (!out.flags || typeof out.flags !== 'object') out.flags = { bound: false };
             // 老存档里的占位道具改名成真礼包
             try {
@@ -1171,6 +1179,7 @@
               flags: appState.flags,
               avatars: appState.avatars || {},
               frames: appState.frames || {},
+              compassBan: appState.compassBan || {},
               pending: appState.pending || [],
               // 论坛不进楼层快照：帖子是跨世界的独立版面，跟这一楼写了什么没关系。
               // 以前存了，删楼/对账就整份倒回去，玩家刚刷出来的帖子凭空消失。
@@ -1277,6 +1286,7 @@
             appState.player = fresh;
             appState.avatars = {};
             appState.frames = {};
+            appState.compassBan = { world: [], relation: [], placement: [], genre: [] };
             appState.pending = [];
             appState.choices = [];
             appState.roster = undefined;
@@ -5365,6 +5375,36 @@
               }
               .st-wh-sys-avatar { border: 1px solid var(--wh-border); background: var(--wh-chip-bg); color: var(--wh-text); }
 
+              /* 头像本体：去掉旧的黑粗边与内阴影，让「头像框」成为唯一焦点 */
+              .st-wh-avatar-box {
+                background: var(--wh-chip-bg); border: 1px solid var(--wh-border);
+                border-radius: 12px; box-shadow: none; color: var(--wh-text);
+              }
+              .st-wh-avatar-box:hover { filter: none; }
+
+              /* 浮层：头像选择、禁选、编辑人物 统一成白卡细线 */
+              .st-wh-av-layer, .st-wh-npcedit-ov { background: rgba(28,28,26,.32); }
+              .st-wh-av-pop, .st-wh-npcedit {
+                background: #FFFFFF; border: 1px solid var(--wh-border);
+                border-radius: 16px; box-shadow: 0 10px 28px rgba(0,0,0,.10);
+              }
+              .st-wh-av-emoji { border-radius: 10px; }
+
+              /* 禁选浮层里的选项块 */              /* 禁选浮层里的选项块 */
+              .st-wh-ban-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+              .st-wh-ban-chip {
+                font-size: 12px; padding: 5px 10px; border-radius: 9px;
+                border: 1px solid var(--wh-border); background: var(--wh-chip-bg);
+                color: var(--wh-text); cursor: pointer; font-family: inherit; line-height: 1.3;
+              }
+              .st-wh-ban-chip.off {
+                background: #F7F7F4; color: var(--wh-text-sub);
+                border-style: dashed; text-decoration: line-through;
+              }
+              /* 框压实一点，白底上才看得见是哪一档 */
+              .st-wh-frame.f-rank1 { border: 2px solid #C79A3E; box-shadow: inset 0 0 0 1px #F5E6C2; }
+              .st-wh-frame.f-rank2 { border: 2px solid #A6AFBB; box-shadow: inset 0 0 0 1px #E9EDF2; }
+
               /* 按钮：一律细线浅底，圆角 10，去掉立体厚边 */
               .st-wh-mini-btn,
               .st-wh-gbtn,
@@ -5388,6 +5428,24 @@
               .st-wh-choice-btn:hover,
               .st-wh-shop-tab:hover,
               .st-wh-navcell:hover { background: var(--wh-chip-bg-deep) !important; color: var(--wh-ink) !important; }
+
+              /* 选中态：上面那批 !important 会盖掉原来的选中样式，这里补回来，白底上要看得见 */
+              .st-wh-item-btn.selected,
+              .st-wh-gbtn.on,
+              .st-wh-mini-btn.on,
+              .st-wh-shop-tab.on,
+              .st-wh-navcell.on {
+                background: var(--wh-accent-bg) !important;
+                border-color: var(--wh-accent-deep) !important;
+                color: var(--wh-accent-deep) !important;
+                box-shadow: inset 0 0 0 1px var(--wh-accent-deep) !important;
+                font-weight: 600;
+              }
+              .st-wh-item-btn.selected strong { color: var(--wh-accent-deep) !important; }
+              .st-wh-item-btn.selected .tag { color: var(--wh-text2) !important; }
+              .st-wh-bag-slot.selected { border: 2px solid var(--wh-accent-deep) !important; background: var(--wh-accent-bg) !important; }
+              .st-wh-av-emoji.on { outline: 2px solid var(--wh-accent-deep); background: var(--wh-accent-bg); }
+              .st-wh-api-item.active { background: var(--wh-accent-bg) !important; border-color: var(--wh-accent-deep) !important; }
               .st-wh-submit-btn, .st-wh-hero-btn { background: var(--wh-accent-bg) !important; color: var(--wh-accent-deep) !important; border-color: var(--wh-accent-lt) !important; }
 
               .st-wh-tagbadge { border-radius: 999px; }
@@ -5539,6 +5597,41 @@
           };
           let selectedBagIndex = 0;
           let editingApiId = '';
+
+          // ============================================================
+          // 随机禁选：一键随机时跳过被禁的项（按档存，换档清空）
+          // ============================================================
+          const BAN_GROUPS = [
+            { k: 'world', t: '副本世界' },
+            { k: 'relation', t: '宿命关系' },
+            { k: 'placement', t: '落点' },
+            { k: 'genre', t: '原作类型' }
+          ];
+
+          function banList(k) {
+            const b = appState.compassBan || {};
+            return Array.isArray(b[k]) ? b[k].map(String) : [];
+          }
+          function isBanned(k, name) {
+            return banList(k).indexOf(String(name)) >= 0;
+          }
+          function banCount() {
+            return BAN_GROUPS.reduce(function (n, g) { return n + banList(g.k).length; }, 0);
+          }
+          function toggleBan(k, name) {
+            if (!appState.compassBan) appState.compassBan = {};
+            const arr = banList(k);
+            const i = arr.indexOf(String(name));
+            if (i >= 0) arr.splice(i, 1); else arr.push(String(name));
+            appState.compassBan[k] = arr;
+            saveState();
+          }
+          // 从池子里随机取一个，跳过被禁的；全被禁了就用整份，不至于抽空
+          function pickAllowed(list, k) {
+            const pool = list.filter(function (x) { return !isBanned(k, x.name); });
+            const use = pool.length ? pool : list;
+            return use[Math.floor(Math.random() * use.length)];
+          }
 
           function buildModalDOM() {
             let modal = hostDoc.getElementById('st-wh-modal-wrap');
@@ -6811,6 +6904,63 @@
             return '<i class="st-wh-frame f-' + esc(String(f).replace(/[^a-z0-9_-]/gi, '')) + '"></i>';
           }
 
+          // 禁选浮层：四个分组，点一下禁掉，再点放开
+          function openBanPicker() {
+            const old = hostDoc.getElementById('st-wh-ban-layer');
+            if (old && old.parentNode) old.parentNode.removeChild(old);
+            const lists = {
+              world: WORLDS_LIST,
+              relation: RELATIONS_LIST,
+              placement: PLACEMENTS_LIST,
+              genre: GENRES_LIST.slice(0, Math.max(1, GENRES_LIST.length - 1))
+            };
+            const layer = hostDoc.createElement('div');
+            layer.id = 'st-wh-ban-layer';
+            layer.className = 'st-wh-av-layer';
+            layer.innerHTML = '<div class="st-wh-av-pop">' +
+              '<div class="st-wh-av-title">🎲 随机禁选</div>' +
+              '<div class="st-wh-hint" style="margin:0 0 10px;">点一下禁掉，一键随机时跳过；再点放开。</div>' +
+              BAN_GROUPS.map(function (g) {
+                const arr = lists[g.k] || [];
+                return '<div class="st-wh-av-sub">' + g.t + '</div>' +
+                  '<div class="st-wh-ban-wrap">' + arr.map(function (x) {
+                    const off = isBanned(g.k, x.name);
+                    return '<button type="button" class="st-wh-ban-chip' + (off ? ' off' : '') + '" data-k="' + g.k + '" data-n="' + esc(x.name) + '">' +
+                      (x.icon ? x.icon + ' ' : '') + esc(x.name) + '</button>';
+                  }).join('') + '</div>';
+              }).join('') +
+              '<div class="st-wh-av-row">' +
+                '<button type="button" class="st-wh-mini-btn gray" id="st-wh-ban-clear">全部放开</button>' +
+                '<button type="button" class="st-wh-mini-btn" id="st-wh-ban-done">完成</button>' +
+              '</div>' +
+            '</div>';
+            hostDoc.body.appendChild(layer);
+
+            const syncCount = function () {
+              const b = hostDoc.getElementById('st-wh-compass-ban-btn');
+              const t = b && b.querySelector('.tag');
+              if (t) t.textContent = banCount() ? '已禁 ' + banCount() + ' 项' : '随机不抽这些';
+            };
+            layer.onclick = function (e) { if (e.target === layer) { if (layer.parentNode) layer.parentNode.removeChild(layer); } };
+            layer.querySelectorAll('.st-wh-ban-chip').forEach(function (b) {
+              b.onclick = function () {
+                toggleBan(b.getAttribute('data-k'), b.getAttribute('data-n'));
+                b.classList.toggle('off');
+                syncCount();
+              };
+            });
+            layer.querySelector('#st-wh-ban-clear').onclick = function () {
+              appState.compassBan = { world: [], relation: [], placement: [], genre: [] };
+              saveState();
+              layer.querySelectorAll('.st-wh-ban-chip').forEach(function (b) { b.classList.remove('off'); });
+              syncCount();
+            };
+            layer.querySelector('#st-wh-ban-done').onclick = function () {
+              if (layer.parentNode) layer.parentNode.removeChild(layer);
+              try { renderAllViews(); } catch (e) {}
+            };
+          }
+
           function closeAvatarPicker() {
             const old = hostDoc.getElementById('st-wh-av-layer');
             if (old && old.parentNode) old.parentNode.removeChild(old);
@@ -7388,7 +7538,11 @@
             if (worldsBox) {
               worldsBox.innerHTML = WORLDS_LIST.map(function (w) {
                 return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.world === w.name ? 'selected' : '') + '" data-world="' + esc(w.name) + '"><strong>' + w.icon + ' ' + esc(w.name) + '</strong><span class="tag">' + esc(w.tag) + '</span></button>';
-              }).join('') + '<button type="button" class="st-wh-item-btn" id="st-wh-compass-rand-btn" style="background:var(--wh-chip-bg);border-color:var(--wh-text2);"><strong>🎲 随机副本 + 随机关系</strong><span class="tag">手气不错</span></button>';
+              }).join('') +
+                '<div style="display:flex;gap:8px;align-items:stretch;">' +
+                  '<button type="button" class="st-wh-item-btn" id="st-wh-compass-rand-btn" style="flex:1 1 auto;background:var(--wh-chip-bg);border-color:var(--wh-text2);"><strong>🎲 随机副本 + 随机关系</strong><span class="tag">手气不错</span></button>' +
+                  '<button type="button" class="st-wh-item-btn" id="st-wh-compass-ban-btn" style="flex:0 0 auto;width:auto;justify-content:center;background:var(--wh-chip-bg);"><strong>🚫 禁选</strong><span class="tag">' + (banCount() ? '已禁 ' + banCount() + ' 项' : '随机不抽这些') + '</span></button>' +
+                '</div>';
 
               worldsBox.querySelectorAll('.st-wh-item-btn[data-world]').forEach(function (btn) {
                 btn.onclick = function () {
@@ -7402,10 +7556,10 @@
               const randBtn = hostDoc.getElementById('st-wh-compass-rand-btn');
               if (randBtn) {
                 randBtn.onclick = function () {
-                  const rw = WORLDS_LIST[Math.floor(Math.random() * WORLDS_LIST.length)];
-                  const rr = RELATIONS_LIST[Math.floor(Math.random() * RELATIONS_LIST.length)];
-                  const pp = PLACEMENTS_LIST[Math.floor(Math.random() * PLACEMENTS_LIST.length)];
-                  const gg = GENRES_LIST[Math.floor(Math.random() * (GENRES_LIST.length - 1))];
+                  const rw = pickAllowed(WORLDS_LIST, 'world');
+                  const rr = pickAllowed(RELATIONS_LIST, 'relation');
+                  const pp = pickAllowed(PLACEMENTS_LIST, 'placement');
+                  const gg = pickAllowed(GENRES_LIST.slice(0, Math.max(1, GENRES_LIST.length - 1)), 'genre');
                   selectedCompass.world = rw.name;
                   selectedCompass.relation = rr.name;
                   selectedCompass.placement = pp.name;
@@ -7423,6 +7577,8 @@
                   showToast('🎲 已随机：' + rw.name + ' + ' + pp.name + ' + ' + rr.name + ' + ' + gg.name);
                 };
               }
+              const banBtn = hostDoc.getElementById('st-wh-compass-ban-btn');
+              if (banBtn) banBtn.onclick = openBanPicker;
             }
 
             // 罗盘：原作类型（4-4-3 十一格）
@@ -8924,11 +9080,12 @@
 
             // 首页快捷：一键直发，无需碰输入框
             modal.querySelector('#st-wh-quick-random').onclick = function () {
-              const rw = WORLDS_LIST[Math.floor(Math.random() * WORLDS_LIST.length)];
-              const rr = RELATIONS_LIST[Math.floor(Math.random() * RELATIONS_LIST.length)];
-              const pp = PLACEMENTS_LIST[Math.floor(Math.random() * PLACEMENTS_LIST.length)];
+              // 跟罗盘上的随机同一套池子：被禁选跳过
+              const rw = pickAllowed(WORLDS_LIST, 'world');
+              const rr = pickAllowed(RELATIONS_LIST, 'relation');
+              const pp = pickAllowed(PLACEMENTS_LIST, 'placement');
               // 「自定义」要靠玩家自己写设定，随机会抽出个空指令，排除掉
-              const gg = GENRES_LIST[Math.floor(Math.random() * (GENRES_LIST.length - 1))];
+              const gg = pickAllowed(GENRES_LIST.slice(0, Math.max(1, GENRES_LIST.length - 1)), 'genre');
               try { enterDungeon(rw.name); } catch (e) {}
               sendAndTriggerAI('[进入新副本]\n[世界]: ' + rw.name + '\n[记忆模式]: ' + appState.player.mode + '\n[宿命关系]: ' + rr.name + '\n[落点]: ' + pp.name + '\n[原作类型]: ' + gg.name, true, { onSent: markBound });
             };
