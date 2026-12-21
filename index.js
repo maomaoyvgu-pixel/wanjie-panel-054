@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.4.8';
+          const VER = '1.6.3';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -223,9 +223,9 @@
 
           // 面板外观：只换一组 CSS 变量，不动结构
           const THEME_LIST = [
-            { id: 'purple', name: '紫', desc: '烟紫·默认' },
-            { id: 'blue', name: '蓝', desc: '雾蓝·清冷' },
-            { id: 'classic', name: '原版', desc: '米金·木牌' }
+            { id: 'stone', name: '灰', desc: '雾灰·默认' },
+            { id: 'purple', name: '紫', desc: '烟紫·安静' },
+            { id: 'pink', name: '粉', desc: '山茶·温柔' }
           ];
 
           const PERSONAS = [
@@ -522,6 +522,8 @@
             appState.pendingExit = false;
             appState.holdState = false;
             ensureZone();
+            // 这一刻的「进副本」是他点的，比任何旧快照都新；等副本第一楼落地再说。
+            appState.zoneHold = true;
             try { worldIdOf(w, true); } catch (e) {}
             // 这个世界来过就把上次那份取回来，没来过就清干净，等开场那一轮重建
             let had = false;
@@ -614,6 +616,7 @@
             if (!opts.discard) { try { loadWorldSlice('__home'); } catch (e) {} }
             appState.player._lastWorld = '';
             ensureZone();
+            appState.zoneHold = true;
             saveState();
             try { syncLoreInjection(); } catch (e) {}
             try { renderAllViews(); } catch (e) {}
@@ -622,7 +625,7 @@
 
           function addPending(text, tag) {
             if (!Array.isArray(appState.pending)) appState.pending = [];
-            appState.pending.push({ tag: String(tag || ''), text: String(text) });
+            appState.pending.push({ tag: String(tag || ''), text: String(text), at: Date.now() });
             if (appState.pending.length > 24) appState.pending = appState.pending.slice(-24);
             // 挂上就走隐藏注入，玩家打下一个字的时候 AI 已经知道了，输入框不受任何影响
             try { injectPendingPrompt(); } catch (e) {}
@@ -974,8 +977,35 @@
           // ============================================================
           // 面板变动一律走「隐藏上下文注入」：不填输入框、不冒充玩家说话、不动聊天记录
           // ============================================================
+          // 面板变动是「下一步该让模型知道的既成事实」。它只在下一轮算数：
+          // 那一轮要是生成失败（报错、断网），MESSAGE_RECEIVED 不触发，这条就一直挂着，
+          // 等你换话题时模型突然来一句「你买了××」。所以给它一个寿命。
+          const PENDING_TTL_MS = 15 * 60 * 1000;
+          function freshPending() {
+            const raw = Array.isArray(appState.pending) ? appState.pending : [];
+            if (!raw.length) return raw;
+            const now = Date.now();
+            const keep = [];
+            let dropped = 0;
+            raw.forEach(function (x) {
+              if (!x) return;
+              const at = Number(x.at || 0);
+              // 老存档里的条目没有时间戳：从这一刻开始算，不追着它算旧账
+              if (!at) { x.at = now; keep.push(x); return; }
+              if (now - at > PENDING_TTL_MS) { dropped += 1; return; }
+              keep.push(x);
+            });
+            if (dropped) {
+              appState.pending = keep;
+              console.warn('[万界快穿面板] ' + dropped + ' 条面板变动超过 15 分钟没被吃掉，已作废（不再往下一轮里塞）');
+              try { saveState(); } catch (e) {}
+              try { uninjectPendingPrompt(); } catch (e) {}
+            }
+            return keep;
+          }
+
           function injectPendingPrompt() {
-            const list = appState.pending || [];
+            const list = freshPending();
             if (!list.length) { uninjectPendingPrompt(); return false; }
             try {
               const th = hostWin.TavernHelper || window.TavernHelper;
@@ -1587,13 +1617,26 @@
           function extractJson(text) {
             if (!text) return null;
             let t = String(text).replace(/```json/gi, '').replace(/```/g, '').trim();
+            // 模型写长字段时最爱犯的两个毛病：数组/对象尾巴多一个逗号（,] ,}），
+            // 以及字符串里直接吐真换行、制表符、控制字符。这两样都会让 JSON.parse 整份失败，
+            // 一次就白抽一轮。先按最保守的方式洗一遍，再解。
+            const tidy = function (raw) {
+              return String(raw)
+                .replace(/,\s*([}\]])/g, '$1')
+                .replace(/[\r\n\t]/g, ' ')
+                .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ');
+            };
             const a = t.indexOf('{'), b = t.lastIndexOf('}');
             if (a >= 0 && b > a) {
-              try { return JSON.parse(t.slice(a, b + 1)); } catch (e) {}
+              const raw = t.slice(a, b + 1);
+              try { return JSON.parse(raw); } catch (e) {}
+              try { return JSON.parse(tidy(raw)); } catch (e) {}
             }
             const c = t.indexOf('['), d = t.lastIndexOf(']');
             if (c >= 0 && d > c) {
-              try { return JSON.parse(t.slice(c, d + 1)); } catch (e) {}
+              const raw = t.slice(c, d + 1);
+              try { return JSON.parse(raw); } catch (e) {}
+              try { return JSON.parse(tidy(raw)); } catch (e) {}
             }
             // 正着解不出来：大概率是被 max_tokens 截断了，试着补齐括号再解
             try {
@@ -1848,6 +1891,42 @@
             } catch (e) {}
           }
 
+          // 三个通道的 idx 语义不一样：酒馆助手给的是 message_id（只增不减），
+          // 原生 ctx.chat 和 DOM 给的是数组下标。中途换通道（酒馆助手掉线、加载慢一秒），
+          // 游标会停在新通道永远追不上的数上，之后就再也抽不到新楼——看起来就是「面板死了」。
+          // 换通道时把游标压到当前最后一楼；已读过的正文有指纹库挡着，不会被重复抽。
+          function alignCursorToChannel() {
+            try {
+              const prev = chatSegments._prevSrc;
+              const now = chatSegments._src;
+              if (!prev || prev === 'none' || !now || now === 'none' || prev === now) {
+                chatSegments._prevSrc = now;
+                return false;
+              }
+              const all = chatSegments._lastOut || [];
+              if (!all.length) { chatSegments._prevSrc = now; return false; }
+              const maxIdx = Number(all[all.length - 1].idx);
+              const s = ensureSyncState();
+              if (isNaN(maxIdx)) { chatSegments._prevSrc = now; return false; }
+              if (Number(s.lastIdx) > maxIdx) {
+                console.warn('[万界快穿面板] 正文通道 ' + prev + ' → ' + now + '，游标从第 ' + s.lastIdx +
+                  ' 楼对齐到第 ' + maxIdx + ' 楼');
+                s.lastIdx = maxIdx;
+                // 两套下标不是一个坐标系：旧快照的楼层号在新通道里没有意义，
+                // 留着只会让对账把状态一遍遍倒回旧坐标的某一楼（表现出来就是「一直不更新」）。
+                // 清掉快照、留一份「从现在开始」，指纹库还留着，读过的正文不会被重复抽。
+                s.floorSnap = {};
+                s._snapFloor = -1;
+                s._snapSig = '';
+                s.orphan = false;
+                try { saveState(); } catch (e) {}
+                return true;
+              }
+              chatSegments._prevSrc = now;
+              return false;
+            } catch (e) { return false; }
+          }
+
           function chatSegments() {
             const out = [];
             chatSegments._src = 'none';
@@ -1872,7 +1951,12 @@
                     if (isNaN(idx)) return;
                     out.push({ idx: idx, text: t });
                   });
-                  if (out.length) { chatSegments._src = 'TavernHelper'; return out; }
+                  if (out.length) {
+                    chatSegments._src = 'TavernHelper';
+                    chatSegments._lastOut = out;
+                    alignCursorToChannel();
+                    return out;
+                  }
                 }
               }
             } catch (e) {}
@@ -1885,7 +1969,12 @@
                   const t = String(m.mes || '');
                   if (t.trim()) out.push({ idx: i, text: t });
                 });
-                if (out.length) { chatSegments._src = 'ctx.chat'; return out; }
+                if (out.length) {
+                  chatSegments._src = 'ctx.chat';
+                  chatSegments._lastOut = out;
+                  alignCursorToChannel();
+                  return out;
+                }
               }
             } catch (e) {}
             // 通道三：DOM 兜底
@@ -1899,7 +1988,11 @@
                 const txt = (node.querySelector('.mes_text') || node).textContent || '';
                 if (String(txt).trim()) out.push({ idx: i, text: String(txt) });
               });
-              if (out.length) chatSegments._src = 'DOM';
+              if (out.length) {
+                chatSegments._src = 'DOM';
+                chatSegments._lastOut = out;
+                alignCursorToChannel();
+              }
             } catch (e) {}
             return out;
           }
@@ -1981,7 +2074,9 @@
                 const oldShown = JSON.stringify(ex.shown || {});
                 const curLocked = JSON.stringify(appState._lockedMask || {});
                 const oldLocked = JSON.stringify(ex.locked || {});
-                if (cur === old && curShown === oldShown && curLocked === oldLocked) return false;
+                const curZone = appState.zoneHold ? '' : JSON.stringify(appState.zone || {});
+                const oldZone = appState.zoneHold ? '' : JSON.stringify(ex.zone || {});
+                if (cur === old && curShown === oldShown && curLocked === oldLocked && curZone === oldZone) return false;
                 Object.keys(appState.player).forEach(function (k) { delete appState.player[k]; });
                 Object.assign(appState.player, ex.p);
                 try { appState.affinityShown = ex.shown || {}; } catch (e) {}
@@ -1991,6 +2086,19 @@
                 try { appState.choices = Array.isArray(ex.choices) ? ex.choices : []; } catch (e) {}
                 try { if (ex.forum) appState.forum = ex.forum; } catch (e) {}
                 try { appState._lockedMask = ex.locked || {}; } catch (e) {}
+                // 这一楼当时在哪个世界，一起还回去：删掉进副本那几楼，判定就该退回主世界。
+                // 玩家刚点了「进副本/回主世界」还没生成新一轮时（zoneHold），以他点的为准。
+                if (ex.zone && typeof ex.zone === 'object' && !appState.zoneHold) {
+                  try {
+                    const _wasInst = zoneMode() === 'inst';
+                    appState.zone = JSON.parse(JSON.stringify(ex.zone));
+                    ensureZone();
+                    if (_wasInst && zoneMode() === 'home') {
+                      appState.activeWorld = '';
+                      try { syncLoreInjection(); } catch (e) {}
+                    }
+                  } catch (e) {}
+                }
                 // 玩家手改过「我在不在副本里」：这一位以他为准，快照说了不算。
                 // 不然每次重绘都把他刚解开的状态按回车里去。
                 // 快照里的 inst 只是当时的投影，回放后再按 zone 对齐一次，
@@ -2043,7 +2151,10 @@
                 loreAt: appState.loreAt || {},
                 cleared: appState.cleared || [],
                 choices: appState.choices || [],
-                forum: appState.forum || null
+                forum: appState.forum || null,
+                // 这一楼当时在哪个世界，一起记下来。删楼回滚时「在不在副本里」
+                // 必须跟着数据一起退，否则就会出现「数据退回主世界、判定还挂在副本」。
+                zone: JSON.parse(JSON.stringify(ensureZone()))
               });
               s._snapFloor = n;
               // 记下「当前面板状态锚定在哪段正文上」。对账时看到同一个锚点就知道不用回滚，
@@ -2059,6 +2170,7 @@
                   cleared: Array.isArray(appState.cleared) ? appState.cleared : [],
                   choices: Array.isArray(appState.choices) ? appState.choices : [],
                   forum: appState.forum || null,
+                  zone: JSON.parse(JSON.stringify(ensureZone())),
                   // 身份锁不在 player 里。它不回退的话，人从册子上退回去了，
                   // 注入里【搭档】还顶着他的名字，模型下一轮又把人写回正文。
                   locked: appState._lockedMask || {}
@@ -2307,8 +2419,21 @@
             appState.loreAt = hit.loreAt || appState.loreAt || {};
             appState.cleared = Array.isArray(hit.cleared) ? hit.cleared : [];
             appState.choices = Array.isArray(hit.choices) ? hit.choices : [];
-            // 论坛不跟着楼层回滚：删楼是为了退回剧情，不是为了让刚刷出来的帖子消失
-            // zone 不进快照：那是玩家的决定，不是正文推出来的。
+            // 论坛不跟着楼层回滚：删楼是为了退回剧情，不是为了让刚刷出来的帖子消失。
+            // zone 要跟着回滚：删掉的如果正是「进副本」那几楼，这个决定本身就不存在了，
+            // 判定必须和数据一起退回主世界，不然会变成「数据是主世界的、判定挂在副本」。
+            // 例外：玩家刚点了「进副本/回主世界」还没生成新一轮（holdState），以他点的为准。
+            if (hit.zone && typeof hit.zone === 'object' && !appState.zoneHold) {
+              const _wasInst = zoneMode() === 'inst';
+              try {
+                appState.zone = JSON.parse(JSON.stringify(hit.zone));
+                ensureZone();
+                if (_wasInst && zoneMode() === 'home') {
+                  appState.activeWorld = '';
+                  try { syncLoreInjection(); } catch (e) {}
+                }
+              } catch (e) {}
+            }
             s._snapSig = hitSig;
             s.lastIdx = res.floor;
             res.moved = true;
@@ -2742,6 +2867,7 @@
               }
               applySyncResult(obj, segs, snap, { noDelta: _replayMode });
               appState.holdState = false;
+              appState.zoneHold = false;
               s.lastIdx = segs[segs.length - 1].idx;
               // 副本里第一楼正文落地了：把「进副本」这个决定钉在这一楼。
               // 这一楼以后被删掉，就等于进副本这段剧情没发生过，面板要跟着退回主世界。
@@ -5044,6 +5170,237 @@
                 .st-wh-bag-grid { grid-template-columns: repeat(3, 1fr); }
                 .st-wh-hero-actions { grid-template-columns: 1fr; }
               }
+
+              /* ============================================================
+               * v1.6.0 · 简约主题层（只覆盖观感，不动任何结构与位置）
+               * 想退回原样：把这一整段删掉即可，其余样式原封不动。
+               * 做法：先把三套配色的变量统一成中性色，再把「厚边 + 纸感 + 渐变 + 内阴影」
+               * 换成「细线 + 白底 + 圆角 + 留白」。
+               * ============================================================ */
+              :root,
+              html[data-wh-theme],
+              #st-wh-modal-wrap,
+              #st-wh-modal-wrap[data-theme] {
+                --wh-ink: #2B2B27;
+                --wh-ink2: #1B1B18;
+                --wh-text: #4C4C46;
+                --wh-text2: #6B6B63;
+                --wh-text-sub: #8C8C84;
+                --wh-paper: #FFFFFF;
+                --wh-shell: #FFFFFF;
+                --wh-surface: #FAFAF8;
+                --wh-surface-hi: #F6F6F3;
+                --wh-surface-top: #FFFFFF;
+                --wh-border: #EAEAE4;
+                --wh-border-mute: #E4E4DE;
+                --wh-brown-mid: #EDEDE7;
+                --wh-edge: #FFFFFF;
+                --wh-edge-brown: #EDEDE7;
+                --wh-wood: #F7F7F4;
+                --wh-title-b: #2B2B27;
+                --wh-chip-bg: #F5F5F2;
+                --wh-chip-bg-deep: #ECECE7;
+                --wh-chip-bd: #E8E8E2;
+                --wh-chip-slot: #F8F8F5;
+                --wh-chip-gold-bg: #F5F5F2;
+                --wh-chip-gold-bd: #E8E8E2;
+                --wh-chip-warn-bg: #FFF7E8;
+                --wh-chip-warn-bd: #EFDCB4;
+                --wh-accent-bg: #EFEDFE;
+                --wh-accent-bg2: #E3E0FD;
+                --wh-accent-deep: #6A5AE0;
+                --wh-accent-lt: #B7AFF2;
+                --wh-gold: #6A5AE0;
+                --wh-gold-bg: #F0EEFE;
+                --wh-gold-deep: #5C4CD4;
+                --wh-gold-lt: #C7C0F6;
+                --wh-fill: #EFEDFE;
+                --wh-fill-lt: #F5F3FE;
+                --wh-tint: #F7F7F4;
+                --wh-tint2: #F0F0EC;
+                --wh-blue: #96A6C4;
+                --wh-blue-deep: #56698C;
+                --wh-green: #B6D2C1;
+                --wh-green-bg: #EAF4EE;
+                --wh-green-dark: #3E7157;
+                --wh-green-deep: #58916F;
+                --wh-green-ink: #2F5943;
+                --wh-pink: #E9C6CE;
+                --wh-pink-bg: #FBEDF0;
+                --wh-pink-deep: #C98F9F;
+                --wh-plum: #6E5A66;
+                --wh-red: #D08A95;
+                --wh-red-dark: #8E4F5B;
+                --wh-red-deep: #B26876;
+                --wh-red-ink: #6B333E;
+              }
+
+              /* 三套主题共用同一套白底细线，只有强调色不同；默认为灰 */
+              :root,
+              html[data-wh-theme="stone"],
+              #st-wh-modal-wrap,
+              #st-wh-modal-wrap[data-theme="stone"] {
+                --wh-accent-bg: #F1F2F4; --wh-accent-bg2: #E6E8EC;
+                --wh-accent-deep: #6E7076; --wh-accent-lt: #C3C7CE;
+                --wh-gold: #6E7076; --wh-gold-bg: #F4F5F7; --wh-gold-deep: #5B5D62; --wh-gold-lt: #CBD0D6;
+                --wh-fill: #F1F2F4; --wh-fill-lt: #F8F9FA;
+                --wh-blue: #C0C4CB; --wh-blue-deep: #AEB3BB;
+              }
+              html[data-wh-theme="purple"],
+              #st-wh-modal-wrap[data-theme="purple"] {
+                --wh-accent-bg: #EFEDFE; --wh-accent-bg2: #E1DDFC;
+                --wh-accent-deep: #6A5AE0; --wh-accent-lt: #C4BCF4;
+                --wh-gold: #6A5AE0; --wh-gold-bg: #F2F0FE; --wh-gold-deep: #5C4CD4; --wh-gold-lt: #CAC3F6;
+                --wh-fill: #EFEDFE; --wh-fill-lt: #F6F4FE;
+                --wh-blue: #B9B0F1; --wh-blue-deep: #A79CEC;
+              }
+              html[data-wh-theme="pink"],
+              #st-wh-modal-wrap[data-theme="pink"] {
+                --wh-accent-bg: #FBEDF2; --wh-accent-bg2: #F7DDE7;
+                --wh-accent-deep: #C9648A; --wh-accent-lt: #E8AEC2;
+                --wh-gold: #C9648A; --wh-gold-bg: #FCF1F5; --wh-gold-deep: #B4547A; --wh-gold-lt: #EDC2D1;
+                --wh-fill: #FBEDF2; --wh-fill-lt: #FDF5F8;
+                --wh-blue: #E3A5BA; --wh-blue-deep: #D68CA7;
+              }
+              /* 旧存档：blue / mint 归灰，classic 归粉 */
+              html[data-wh-theme="blue"], #st-wh-modal-wrap[data-theme="blue"],
+              html[data-wh-theme="mint"], #st-wh-modal-wrap[data-theme="mint"] { --wh-accent-bg:#F1F2F4; --wh-accent-deep:#6E7076; --wh-accent-lt:#C3C7CE; --wh-fill:#F1F2F4; --wh-fill-lt:#F8F9FA; --wh-blue:#C0C4CB; --wh-blue-deep:#AEB3BB; }
+              html[data-wh-theme="classic"], #st-wh-modal-wrap[data-theme="classic"] { --wh-accent-bg:#FBEDF2; --wh-accent-deep:#C9648A; --wh-accent-lt:#E8AEC2; --wh-fill:#FBEDF2; --wh-fill-lt:#FDF5F8; --wh-blue:#E3A5BA; --wh-blue-deep:#D68CA7; }
+
+              #st-wh-modal-wrap {
+                background: #FFFFFF;
+                border: 1px solid var(--wh-border);
+                border-radius: 18px;
+                box-shadow: 0 18px 48px rgba(28,28,24,.20);
+                font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+              }
+              .st-wh-titlebar {
+                background: #FFFFFF; color: var(--wh-ink);
+                border-bottom: 1px solid var(--wh-border);
+                box-shadow: none; padding: 14px 15px;
+              }
+              .st-wh-title-left { text-shadow: none; font-size: 16px; font-weight: 600; letter-spacing: .4px; }
+              .st-wh-title-right { gap: 8px; }
+              .st-wh-burger-btn { border: 1px solid var(--wh-border) !important; border-radius: 10px; width: 30px; height: 30px; }
+              .st-wh-burger i { background: var(--wh-text); height: 2px; }
+              .st-wh-coin-pill {
+                background: var(--wh-chip-bg); border: 1px solid var(--wh-border);
+                border-radius: 999px; color: var(--wh-ink); font-weight: 600;
+                padding: 4px 12px 4px 10px;
+              }
+              .st-wh-icon-btn, .st-wh-close-btn {
+                background: var(--wh-chip-bg); border: 1px solid var(--wh-border);
+                border-radius: 10px; color: var(--wh-text2); box-shadow: none;
+                width: 30px; height: 30px; font-weight: 500;
+              }
+              .st-wh-icon-btn:hover, .st-wh-close-btn:hover { background: var(--wh-chip-bg-deep); color: var(--wh-ink); }
+              .st-wh-close-btn { color: #A2697A; }
+
+              .st-wh-body {
+                background: #FFFFFF; border: none; border-radius: 0;
+                box-shadow: none; margin: 0;
+              }
+              .st-wh-content {
+                background: #FFFFFF; padding: 12px 16px 20px; gap: 14px;
+              }
+              .st-wh-page-header { border-bottom: 1px solid var(--wh-border); padding-bottom: 10px; }
+              .st-wh-page-title { font-size: 16px; font-weight: 600; letter-spacing: .2px; padding-left: 10px; }
+              .st-wh-page-title::before {
+                width: 3px; height: 14px; border-radius: 2px;
+                background: var(--wh-accent-deep); box-shadow: none;
+              }
+              .st-wh-back-btn {
+                background: var(--wh-chip-bg); border: 1px solid var(--wh-border);
+                color: var(--wh-text); border-radius: 10px; padding: 5px 12px; font-weight: 500;
+              }
+              .st-wh-back-btn:hover { background: var(--wh-chip-bg-deep); color: var(--wh-ink); }
+
+              /* 卡片：去掉厚边、内阴影、渐变，统一成白底细线大圆角 */
+              .st-wh-profile-card,
+              .st-wh-npc-card,
+              .st-wh-npc-card2,
+              .st-wh-quest-card,
+              .st-wh-desire-box,
+              .st-wh-api-item,
+              .st-wh-sys-card,
+              .st-wh-forum-post,
+              .st-wh-pending,
+              .st-wh-tier-card,
+              .st-wh-mode-card,
+              .st-wh-radio-card,
+              .st-wh-hero-card {
+                background: #FFFFFF !important;
+                border: 1px solid var(--wh-border) !important;
+                border-radius: 14px !important;
+                box-shadow: none !important;
+              }
+              .st-wh-desire-box { border-left: 3px solid var(--wh-accent-deep) !important; }
+              .st-wh-lore-card { border-left: 3px solid var(--wh-accent-lt) !important; }
+              .st-wh-cast-card { border-left: 3px solid var(--wh-border) !important; }
+
+              .st-wh-fold {
+                border: 1px solid var(--wh-border); border-radius: 14px;
+                background: #FFFFFF; overflow: hidden;
+              }
+              .st-wh-fold > summary {
+                background: #FFFFFF; border-bottom: 1px solid transparent;
+                padding: 10px 12px; color: var(--wh-ink);
+              }
+              .st-wh-fold[open] > summary { border-bottom-color: var(--wh-border); }
+              .st-wh-fold > summary::before { color: var(--wh-text-sub); }
+              .st-wh-fold-body { padding: 12px; }
+
+              .st-wh-npc-ava {
+                background: var(--wh-chip-bg); border: 1px solid var(--wh-border);
+                border-radius: 12px; color: var(--wh-text);
+              }
+              .st-wh-npc-note { border-left: 2px solid var(--wh-border); }
+              .st-wh-npc-lock-tip {
+                background: var(--wh-surface); border: 1px dashed var(--wh-border);
+                border-radius: 12px;
+              }
+              .st-wh-sys-line {
+                background: var(--wh-surface); border-left: 3px solid var(--wh-accent-lt);
+                border-radius: 10px;
+              }
+              .st-wh-sys-avatar { border: 1px solid var(--wh-border); background: var(--wh-chip-bg); color: var(--wh-text); }
+
+              /* 按钮：一律细线浅底，圆角 10，去掉立体厚边 */
+              .st-wh-mini-btn,
+              .st-wh-gbtn,
+              .st-wh-item-btn,
+              .st-wh-submit-btn,
+              .st-wh-choice-btn,
+              .st-wh-shop-tab,
+              .st-wh-navcell,
+              .st-wh-hero-btn {
+                background: var(--wh-chip-bg) !important;
+                border: 1px solid var(--wh-border) !important;
+                border-radius: 10px !important;
+                box-shadow: none !important;
+                color: var(--wh-text) !important;
+                font-weight: 500;
+              }
+              .st-wh-mini-btn:hover,
+              .st-wh-gbtn:hover,
+              .st-wh-item-btn:hover,
+              .st-wh-submit-btn:hover,
+              .st-wh-choice-btn:hover,
+              .st-wh-shop-tab:hover,
+              .st-wh-navcell:hover { background: var(--wh-chip-bg-deep) !important; color: var(--wh-ink) !important; }
+              .st-wh-submit-btn, .st-wh-hero-btn { background: var(--wh-accent-bg) !important; color: var(--wh-accent-deep) !important; border-color: var(--wh-accent-lt) !important; }
+
+              .st-wh-tagbadge { border-radius: 999px; }
+              .st-wh-vit-bar, .st-wh-vit-bar > i, .st-wh-bar, .st-wh-bar > i { border-radius: 999px; }
+              .st-wh-cond-chip { border-radius: 999px; }
+
+              #st-wh-modal-wrap input, #st-wh-modal-wrap textarea, #st-wh-modal-wrap select, #st-wh-modal-wrap .st-wh-input {
+                background: #FFFFFF !important;
+                border: 1px solid var(--wh-border) !important;
+                border-radius: 10px !important;
+                color: var(--wh-ink) !important;
+              }
+              .st-wh-seal, .st-wh-medal { box-shadow: none; }
             `;
             hostDoc.head.appendChild(style);
           }
@@ -5961,6 +6318,21 @@
               if (!o) return false;
               const p = appState.player;
               WORLD_FIELDS.forEach(function (k) { if (o[k] !== undefined) p[k] = o[k]; });
+              // 旧版本把主世界那份「世界概述」误存进了副本分档（会看到「判定在副本、
+              // 概述写着主世界的城市」）。两个世界的概述一字不差，就是串了：
+              // 清掉，等这个副本这一轮重新抽到再填，别拿错的当真的用。
+              try {
+                if (String(w || '') !== '__home' && key !== '__home' && p.lore && typeof p.lore === 'object') {
+                  const homeRaw = (appState.worldAt && appState.worldAt['__home']) || '';
+                  const homeLore = homeRaw ? (JSON.parse(homeRaw) || {}).lore : null;
+                  const a = String((p.lore || {}).world || '').trim();
+                  const b = String((homeLore || {}).world || '').trim();
+                  if (a && b && a === b) {
+                    console.warn('[万界快穿面板] 这个副本分档里的世界概述和主世界一模一样，是旧版本串进去的，已清空等重抽');
+                    p.lore = {};
+                  }
+                }
+              } catch (e) {}
               // 回到这个世界，这个世界的付费账也一并装回来；别的世界的账留在分档里，不许混进来
               try {
                 const paidAt = appState.affinityPaidAt || {};
@@ -7112,7 +7484,7 @@
 
             // 外观：主题
             const wrapTheme = hostDoc.getElementById('st-wh-modal-wrap');
-            const curTheme = (appState.ui && appState.ui.theme) || 'purple';
+            const curTheme = (appState.ui && appState.ui.theme) || 'stone';
             if (wrapTheme) wrapTheme.setAttribute('data-theme', curTheme);
             try {
               const rootEl = (hostDoc && hostDoc.documentElement) || document.documentElement;
@@ -8935,7 +9307,7 @@
               appState.api = api;
               appState._scope = scope;
               if (avatar) appState.player.avatar = avatar;
-              appState.ui.theme = ui.theme || 'purple';
+              appState.ui.theme = (ui.theme === 'blue' || ui.theme === 'mint' ? 'stone' : ui.theme === 'classic' ? 'pink' : (ui.theme || 'stone'));
               appState.ui.showNativeBtn = ui.showNativeBtn;
               appState.ui.showFloatBall = ui.showFloatBall;
               appState.ui.chatOnly = ui.chatOnly !== false;
@@ -9303,6 +9675,7 @@
                 };
               },
               floors: function () { return chatSegments(); },
+              parse: function (t) { try { return extractJson(String(t || '')); } catch (e) { return null; } },
               forumAdd: function (list) { return forumAddPosts(list); },
               loreAt: function (k, v) {
                 if (!appState.loreAt) appState.loreAt = {};
