@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.7.6';
+          const VER = '1.7.7';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -5390,7 +5390,22 @@
               }
               .st-wh-av-emoji { border-radius: 10px; }
 
-              /* 禁选浮层里的选项块 */              /* 禁选浮层里的选项块 */
+              /* 禁选浮层：几十个选项，必须能滚（v1.7.7） */
+              .st-wh-ban-pop {
+                display: flex; flex-direction: column;
+                max-height: calc(100vh - 32px);
+                overflow-y: auto;
+                -webkit-overflow-scrolling: touch;
+                overscroll-behavior: contain;
+                touch-action: pan-y;
+              }
+              .st-wh-ban-pop .st-wh-av-row {
+                position: sticky; bottom: 0; z-index: 3;
+                background: #FFFFFF; padding-top: 8px; margin-top: 4px;
+                box-shadow: 0 -6px 10px rgba(28,28,24,.06);
+              }
+
+              /* 禁选浮层里的选项块 */
               .st-wh-ban-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
               .st-wh-ban-chip {
                 font-size: 12px; padding: 5px 10px; border-radius: 9px;
@@ -5459,39 +5474,6 @@
                 color: var(--wh-ink) !important;
               }
               .st-wh-seal, .st-wh-medal { box-shadow: none; }
-
-              /* ===== 内容区滚动 + 翻页（v1.7.6） ===== */
-              .st-wh-content {
-                overflow-y: auto !important;
-                -webkit-overflow-scrolling: touch;
-                overscroll-behavior: contain;
-                touch-action: pan-y;
-                padding-right: 22px !important;
-              }
-              /* 输入条吸底：滚到底不用找，发送永远在下沿 */
-              .st-wh-pane > .st-wh-composer {
-                position: sticky; bottom: 0; z-index: 6;
-                background: #FFFFFF; margin-top: auto;
-                box-shadow: 0 -6px 12px rgba(28,28,24,.05);
-              }
-              .st-wh-pagenav {
-                position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-                z-index: 2147483620; display: flex; flex-direction: column; gap: 8px;
-              }
-              .st-wh-pagenav[hidden] { display: none; }
-              .st-wh-pagenav button {
-                width: 30px; height: 30px; border-radius: 50%;
-                border: 1px solid var(--wh-border);
-                background: rgba(255,255,255,.92);
-                color: var(--wh-text2); font-size: 11px; line-height: 1;
-                box-shadow: 0 2px 8px rgba(28,28,24,.10);
-                display: flex; align-items: center; justify-content: center;
-                cursor: pointer; padding: 0;
-              }
-              .st-wh-pagenav button:active { background: var(--wh-chip-bg-deep); color: var(--wh-ink); }
-              @media (max-width: 560px) {
-                #st-wh-modal-wrap { max-height: 84vh; }
-              }
             `;
             hostDoc.head.appendChild(style);
           }
@@ -6131,7 +6113,6 @@
             `;
             hostDoc.body.appendChild(modal);
             bindModalEvents(modal);
-            try { installPageNav(modal); } catch (e) { console.warn('[万界快穿面板] 翻页按钮初始化失败', e); }
             renderAllViews();
             return modal;
           }
@@ -6951,7 +6932,7 @@
             const layer = hostDoc.createElement('div');
             layer.id = 'st-wh-ban-layer';
             layer.className = 'st-wh-av-layer';
-            layer.innerHTML = '<div class="st-wh-av-pop">' +
+            layer.innerHTML = '<div class="st-wh-av-pop st-wh-ban-pop">' +
               '<div class="st-wh-av-title">🎲 随机禁选</div>' +
               '<div class="st-wh-hint" style="margin:0 0 10px;">点一下禁掉，一键随机时跳过；再点放开。</div>' +
               BAN_GROUPS.map(function (g) {
@@ -7276,7 +7257,6 @@
               try { showRenderCrash(e); } catch (e3) {}
             } finally {
               _renderingViews = false;
-              try { updatePageNav(); } catch (e4) {}
             }
           }
 
@@ -8921,51 +8901,8 @@
               cell.classList.toggle('on', cell.getAttribute('data-nav') === tabName);
             });
             closeNavGrid();
-            const cbox = modal.querySelector('.st-wh-content');
-            if (cbox) cbox.scrollTop = 0;
             if (tabName === 'forum') renderForum();
-            updatePageNav();
           }
-
-          // 翻页按钮：内容区一屏一屏翻，兜住「手指滑不动」的情况
-          function updatePageNav() {
-            const modal = hostDoc.getElementById('st-wh-modal-wrap');
-            const nav = hostDoc.getElementById('st-wh-pagenav');
-            const c = modal && modal.querySelector('.st-wh-content');
-            if (!nav || !c) return;
-            const can = c.scrollHeight > c.clientHeight + 8;
-            nav.hidden = !can;
-          }
-
-          function installPageNav(modal) {
-            if (!modal) return;
-            if (modal.querySelector('#st-wh-pagenav')) return;
-            const col = modal.querySelector('.st-wh-main-col');
-            if (!col) return;
-            const nav = hostDoc.createElement('div');
-            nav.className = 'st-wh-pagenav';
-            nav.id = 'st-wh-pagenav';
-            nav.hidden = true;
-            nav.innerHTML = '<button type="button" data-dir="-1" title="上一屏">▲</button>' +
-                            '<button type="button" data-dir="1" title="下一屏">▼</button>';
-            modal.appendChild(nav);
-            nav.addEventListener('click', function (ev) {
-              const b = ev.target && ev.target.closest ? ev.target.closest('button[data-dir]') : null;
-              if (!b) return;
-              ev.preventDefault();
-              ev.stopPropagation();
-              const c = modal.querySelector('.st-wh-content');
-              if (!c) return;
-              const dir = Number(b.getAttribute('data-dir')) || 1;
-              const step = Math.max(120, Math.round(c.clientHeight * 0.82));
-              try { c.scrollBy({ top: dir * step, behavior: 'smooth' }); }
-              catch (e) { c.scrollTop = c.scrollTop + dir * step; }
-              setTimeout(updatePageNav, 340);
-            });
-            const c = modal.querySelector('.st-wh-content');
-            if (c) c.addEventListener('scroll', updatePageNav, { passive: true });
-            hostWin.addEventListener('resize', updatePageNav);
-            updatePageNav();          }
 
           function closeNavGrid() {
             const g = hostDoc.getElementById('st-wh-nav-grid');
