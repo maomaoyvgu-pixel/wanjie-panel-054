@@ -1,5 +1,5 @@
 /* ============================================================
- * 万界快穿系统面板 v1.2.5 —— SillyTavern 扩展版
+ * 万界快穿系统面板 v1.3.0 —— SillyTavern 扩展版
  * 由脚本版打包而来：正文零数据块，面板数据由副 API 读正文抽取。
  * 入口：屏幕右侧中部悬浮球（可拖拽）/ window.openWorldHopModal()
  * 不再写入任何正则；旧版自动登记的那条会在启动时自行清掉。
@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.2.5';
+          const VER = '1.3.0';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -341,6 +341,7 @@
               if (p.lockedMask && typeof p.lockedMask === 'object') out._lockedMask = Object.assign({}, p.lockedMask);
               if (p.worldAt && typeof p.worldAt === 'object') out.worldAt = Object.assign({}, p.worldAt);
               if (p.worldIndex && typeof p.worldIndex === 'object') out.worldIndex = Object.assign({}, p.worldIndex);
+              if (p.instOverride === false || p.instOverride === true) out.instOverride = p.instOverride;
               if (p.activeWorld) out.activeWorld = String(p.activeWorld);
               if (p.homeWorld) out.homeWorld = String(p.homeWorld);
               if (p.pendingCast) out.pendingCast = p.pendingCast;
@@ -895,6 +896,7 @@
               lockedMask: appState._lockedMask || {},
               worldAt: appState.worldAt || {},
               worldIndex: appState.worldIndex || {},
+              instOverride: (appState.instOverride === undefined ? null : appState.instOverride),
               activeWorld: appState.activeWorld || '',
               homeWorld: appState.homeWorld || '',
               pendingCast: appState.pendingCast || null,
@@ -1023,6 +1025,7 @@
               if (Array.isArray(p.npcList) && p.npcList.length) return false;
               if (Array.isArray(appState.cleared) && appState.cleared.length) return false;
               p.inst = false;
+              appState.instOverride = false;
               if (!p.world || p.world === '暂未进入副本') p.world = '暂未进入副本';
               p._lastWorld = '';
               appState.pendingEnter = false;
@@ -1673,6 +1676,10 @@
                 try { appState.choices = Array.isArray(ex.choices) ? ex.choices : []; } catch (e) {}
                 try { if (ex.forum) appState.forum = ex.forum; } catch (e) {}
                 try { appState._lockedMask = ex.locked || {}; } catch (e) {}
+                // 玩家手改过「我在不在副本里」：这一位以他为准，快照说了不算。
+                // 不然每次重绘都把他刚解开的状态按回车里去。
+                if (appState.instOverride === false) appState.player.inst = false;
+                else if (appState.instOverride === true) appState.player.inst = true;
                 return true;
               }
               return false;
@@ -2491,6 +2498,8 @@
               // 正文里抽出来的那个世界名只是文字，不参与判定—
               // 靠它猜是上一版最大的错：玩家一步都没走出去，模型随口写个名字，就被判成在副本里，罗盘当场锁死。
               const _wentHome = !_wd || _wd === '暂未进入副本' || _wd === '原世界' || (!!_hw && _nw0(_wd) === _nw0(_hw));
+              if (appState.pendingEnter) appState.instOverride = true;
+              if (appState.pendingExit) appState.instOverride = false;
               if (appState.pendingExit) {
                 // 玩家点了「结算脱离」。回家这件事由这个动作决定，不用等模型把世界名写对——
                 // 它要是写成「刚刚离开的那座城」，等名字的判定就永远回不去，罗盘一直锁着。
@@ -4764,7 +4773,7 @@
                         </div>
                         <div class="st-wh-line"><span class="st-wh-k">时间</span><span id="st-wh-home-date">未记录</span></div>
                         <div class="st-wh-line"><span class="st-wh-k">场景</span><span id="st-wh-home-scene">—</span></div>
-                        <div class="st-wh-line"><span class="st-wh-k">时空</span><span class="st-wh-world-val"><span id="st-wh-home-world">暂未进入副本</span><span class="st-wh-world-dot">·</span><span class="st-wh-world-state" id="st-wh-home-status">待机中</span></span></div>
+                        <div class="st-wh-line"><span class="st-wh-k">时空</span><span class="st-wh-world-val"><span id="st-wh-home-world">主世界</span><span class="st-wh-world-dot">·</span><span class="st-wh-world-state" id="st-wh-home-status">待机中</span></span></div>
                         <div class="st-wh-line"><span class="st-wh-k">马甲</span><span id="st-wh-home-umask">—</span></div>
                         <div class="st-wh-desire-box">
                           <span class="st-wh-desire-tag">执念</span>
@@ -6134,8 +6143,20 @@
             renderClearedAlbum();
 
             setTxt('st-wh-home-name', names.user);
-            setTxt('st-wh-home-world', p.world);
-            setTxt('st-wh-home-status', p.status);
+            // 这一行以前直接抄模型写的字段。模型爱写「副本探索中」，玩家一步没走也被写成探索中，
+            // 于是首页和罗盘互相打架。谁在哪儿由面板自己判，模型只提供素材，不提供状态。
+            const _inRealWorld = p.inst === true && !!String(appState.activeWorld || '').trim();
+            // 主世界没有名字。模型给它编过名字，那是正文里的地名，不是这个世界叫什么。
+            // 不在副本里就写「原主世界」，一个专有名词都不带。
+            setTxt('st-wh-home-world', _inRealWorld ? String(appState.activeWorld) : '主世界');
+            setTxt('st-wh-home-status', _inRealWorld ? '副本探索中' : '待机中');
+            // 主世界那句不要中间的间隔点：读起来就是「主世界待机中」。
+            // 进了副本才是「某个世界·副本探索中」。
+            try {
+              const _wv = hostDoc.getElementById('st-wh-home-world');
+              const _dot = _wv && _wv.parentNode ? _wv.parentNode.querySelector('.st-wh-world-dot') : null;
+              if (_dot) _dot.style.display = _inRealWorld ? '' : 'none';
+            } catch (e) {}
             const modeTag = String(p.mode || '').match(/模式\s*([ABC])/);
             const modeTagEl = hostDoc.getElementById('st-wh-home-modetag');
             if (modeTagEl) {
@@ -6341,8 +6362,11 @@
               });
             }
 
-            // 副本未结算时锁住罗盘，防止误开新世界
-            const locked = inInstance();
+            // 副本未结算时锁住罗盘，防止误开新世界。
+            // 锁的前提是「真的在这个副本里」：状态位说在副本，还得有进副本那一刻记下的世界名。
+            // 只有状态位就锁，就会出现「一步都没走、锁先挂上」——
+            // 玩家要的是能挑世界，不是先跟他解释为什么不用挑。
+            const locked = inInstance() && !!String(appState.activeWorld || '').trim();
             const lockBox = hostDoc.getElementById('st-wh-compass-lock');
             if (lockBox) {
               lockBox.style.display = locked ? 'block' : 'none';
@@ -6361,6 +6385,11 @@
                     appState.player._lastWorld = '';
                     appState.pendingEnter = false;
                     appState.pendingExit = false;
+                    // 楼层里存着旧快照，里面写着「在副本中」。不压住它，
+                    // 重绘时会把状态整份读回来，锁当场又出现——刚才就是这个现象：
+                    // 提示说已解锁，锁框还在。
+                    appState.instOverride = false;
+                    appState.holdState = true;
                     saveState();
                     renderAllViews();
                     showToast('🔓 已解锁，可以挑世界了');
