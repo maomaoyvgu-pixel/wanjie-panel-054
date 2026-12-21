@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.4.1';
+          const VER = '1.4.7';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -91,6 +91,12 @@
               mainQuestProgress: '0',
               mainQuestReward: '0/100',
               desire: '',
+              // 原主执念的判定：每轮由抽取器给结论+依据，玩家也能一键改。
+              // 以前这件事没有任何人管——结算时模型可能压根不提，玩家永远不知道自己算不算完成。
+              desireDone: '',        // '' 未判定 / 'yes' 已达成 / 'no' 未达成
+              desireWhy: '',         // 判定依据，必须指到正文里的具体事
+              desireAt: -1,          // 在第几楼判定的
+              desireBy: '',          // 'api' 模型判的 / 'user' 玩家自己点的
               hp: '100',
               sp: '100',
               cond: '正常',
@@ -394,6 +400,7 @@
           let appState = loadState(chatScope());
           try { dropStaleForNewChat(); } catch (e) {}
           try { selfHealInstanceFlag(); } catch (e) {}
+          try { migrateLegacyInstance(); } catch (e) {}
 
           // ============================================================
           // 1.5 「在不在副本里」的单一真相源
@@ -423,6 +430,39 @@
               else if (!p.world || p.world === '原世界') p.world = '暂未进入副本';
             }
             return o;
+          }
+
+          // ============================================================
+          // 老存档一次性迁移：1.3 及更早的「在副本里」，是抽取器猜的，不是玩家点的。
+          // 这一版只认玩家动作，所以这种判定一律不采信 —— 但数据一点不丢：
+          // 整份存进《那个世界》的分档里，回主世界；确实在副本里的话，
+          // 人脉雷达页点一下「我在副本」，原样装回来。
+          // ============================================================
+          function migrateLegacyInstance() {
+            try {
+              const z = ensureZone();
+              if (z.mode !== 'inst' || z.by !== 'legacy') return false;
+              const w = String(z.world || '').trim();
+              if (!w) return false;
+              try { saveWorldSlice(w); } catch (e) {}
+              z.mode = 'home';
+              z.world = '';
+              z.since = -1;
+              z.by = 'user';
+              appState.activeWorld = '';
+              appState.pendingEnter = false;
+              appState.pendingExit = false;
+              try { clearInstanceData(appState.player); } catch (e) {}
+              try { loadWorldSlice('__home'); } catch (e) {}
+              appState.player._lastWorld = '';
+              appState._legacyUnlocked = w;
+              ensureZone();
+              saveState();
+              try { syncLoreInjection(); } catch (e) {}
+              console.warn('[万界快穿面板] 旧存档的「在副本中」是上一版抽取器猜出来的，已切回主世界；' +
+                '数据存在《' + w + '》分档里，确实在副本的话点「我在副本」可以原样回去');
+              return true;
+            } catch (e) { return false; }
           }
 
           function zoneMode() { return ensureZone().mode; }
@@ -547,6 +587,20 @@
             appState.pendingExit = false;
             appState.holdState = false;
             if (opts.settle && lastId >= 0) appState.settleUntil = lastId;
+            // 把钱和东西之外，唯一带得出副本的就是「执念了没」。离开的这一刻先记下来，
+            // 之后模型写结算时 mergeCleared 会把这句话补进通关册。
+            if (opts.settle && from) {
+              try {
+                appState.lastSettle = {
+                  world: from,
+                  desire: String(appState.player.desire || ''),
+                  done: String(appState.player.desireDone || ''),
+                  why: String(appState.player.desireWhy || '')
+                };
+                // 先落一条，免得模型这轮干脆不写通关册，执念就成了从来没判过
+                mergeCleared([{ world: from, rank: '', note: '', title: '' }]);
+              } catch (e) {}
+            }
             try { clearInstanceData(appState.player); } catch (e) {}
             if (!opts.discard) { try { loadWorldSlice('__home'); } catch (e) {} }
             appState.player._lastWorld = '';
@@ -1079,7 +1133,8 @@
               avatars: appState.avatars || {},
               frames: appState.frames || {},
               pending: appState.pending || [],
-              forum: appState.forum || { posts: [], buzz: 0 },
+              // 论坛不进楼层快照：帖子是跨世界的独立版面，跟这一楼写了什么没关系。
+              // 以前存了，删楼/对账就整份倒回去，玩家刚刷出来的帖子凭空消失。
               roster: Array.isArray(appState.roster) ? appState.roster : undefined,
               special: appState.special || {},
               choices: Array.isArray(appState.choices) ? appState.choices : [],
@@ -1358,7 +1413,16 @@
               const name = String((item && item.world) || '').trim();
               if (!name || name === '暂未进入副本' || name === '原世界') return;
               const rank = String((item.rank) || '').trim().toUpperCase().slice(0, 2);
-              const note = String((item.note) || '').trim();
+              let note = String((item.note) || '').trim();
+              // 执念结论跟着这一趟的结算一起进册子。模型写结算时十次有八次不提执念，
+              // 那就没人记得这个副本到底了没了一桩心事——所以由面板补一句。
+              try {
+                const ls = appState.lastSettle;
+                if (ls && ls.world === name) {
+                  const suf = ls.done === 'yes' ? '·执念已成' : (ls.done === 'no' ? '·执念未了' : '·执念未判定');
+                  if (note.indexOf('执念') < 0) note = (note ? note + ' ' : '') + '执念：' + (ls.desire || '未明') + ' ' + suf;
+                }
+              } catch (e) {}
               const title = String((item.title) || '').trim();
               const exist = p.cleared.filter(function (x) { return x.world === name; })[0];
               if (exist) {
@@ -1531,6 +1595,7 @@
             '"userMask":"我方在这个世界的具体姓名，是人名不是场合身份","userMaskTitle":"我方在这个世界长期成立的身份，如「沈家二小姐」「沈氏继承人」；当场的座位、场合身份不算","charMask":"跟随穿越的那位在这个世界的具体姓名；正文没给名字就留空","charMaskTitle":"跟随穿越的那位在这个世界长期成立的身份；当场的「宾客」「来客」不算",' +
             '"hp":"生命 0~100 纯数字","sp":"体力 0~100 纯数字","cond":"身体状态，几个字（正常/轻伤/重伤/中毒/昏迷）",' +
             '"date":"世界内日期时刻原文，如 2024年10月01日 08:00","desire":"原主执念原句，没变就照抄上一次",' +
+            '"desireDone":"原主执念到底完没完：完成为 yes，明确没完成/no 也行，这一轮看不出来就留空（等价于沿用上一次，不许猜）","desireWhy":"判定的依据，一句话，必须指出这一轮正文里的哪件事，没有依据就留空",' +
             '"mainQuestTitle":"主线标题","mainQuestDesc":"这几段的进展，一句话",' +
             '"deltas":[1,0,2],' +
             '"subs":[{"desc":"已接支线","status":"进行中/可交付/已完成/已过期","reward":"奖励","due":"截止，没变就原样照抄"}],' +
@@ -2008,7 +2073,7 @@
               appState.loreAt = o.loreAt || {};
               appState.cleared = o.cleared || [];
               appState.choices = o.choices || [];
-              if (o.forum) appState.forum = o.forum;
+              // 论坛不跟着楼层回滚（老快照里可能还带着 forum 字段，一律忽略）
               s._snapFloor = best;
               s.lastIdx = best;
               saveState();
@@ -2220,7 +2285,7 @@
             appState.loreAt = hit.loreAt || appState.loreAt || {};
             appState.cleared = Array.isArray(hit.cleared) ? hit.cleared : [];
             appState.choices = Array.isArray(hit.choices) ? hit.choices : [];
-            if (hit.forum) appState.forum = hit.forum;
+            // 论坛不跟着楼层回滚：删楼是为了退回剧情，不是为了让刚刷出来的帖子消失
             // zone 不进快照：那是玩家的决定，不是正文推出来的。
             s._snapSig = hitSig;
             s.lastIdx = res.floor;
@@ -2270,7 +2335,9 @@
                   z.cmdAt = r.i;
                   return;
                 }
-                const m = r.t.match(/\[世界\]\s*[:：]\s*([^\n]+)/);
+                // 兼容两种写法：新版把名字写在 [世界] 的值里，旧命令里有 [副本名] 就优先认它
+                const mn = r.t.match(/\[副本名\]\s*[:：]\s*([^\n]+)/);
+                const m = mn || r.t.match(/\[世界\]\s*[:：]\s*([^\n]+)/);
                 const nm = m ? String(m[1]).trim().slice(0, 40) : '';
                 if (!nm) return;
                 z.cmdAt = r.i;
@@ -2735,6 +2802,14 @@
           }
 
           // 本轮抽到的「纯剧情字段」。必须在 clearInstanceData 之后调用。
+          // 当前正文最后一楼是第几楼。判定"发生在哪一楼"要报得出来，玩家才信这个结论不是随口给的。
+          function lastFloorIdx() {
+            try {
+              const all = chatSegments();
+              return all.length ? Number(all[all.length - 1].idx) : -1;
+            } catch (e) { return -1; }
+          }
+
           function applyStoryFields(p, o) {
             ['scene', 'npcs', 'userMask', 'charMask', 'userMaskTitle', 'charMaskTitle', 'mainQuestDesc']
               .forEach(function (k) {
@@ -2780,6 +2855,31 @@
             if (o.desire !== undefined && o.desire !== null && !isPinned('desire')) {
               const _d = String(o.desire).trim();
               if (!isPlaceholder(_d) && isPlaceholder(p.desire)) p.desire = _d.slice(0, 150);
+            }
+
+            // 执念判定：每轮都判，判完在首页写明「依据 + 第几楼」，别等结算才算账。
+            // 结算时如果一直没判过，面板会如实写「未判定」，不会替模型编一个结论。
+            if (!isPinned('desireDone') && o.desireDone !== undefined && o.desireDone !== null) {
+              const _dd = String(o.desireDone).trim().toLowerCase();
+              const _yes = /^(yes|true|1|是|已完成|完成|达成)$/.test(_dd);
+              const _no = /^(no|false|0|否|未完成|没完成|未达成)$/.test(_dd);
+              const _why = String(o.desireWhy || '').trim().slice(0, 80);
+              if (_yes || _no) {
+                const _cur = String(p.desireDone || '');
+                const _want = _yes ? 'yes' : 'no';
+                // 已了结的事不能倒回去：模型下一轮又觉得「好像还没完」，会把玩家已经拿到的结论抹掉。
+                const _regress = (_cur === 'yes' && _want === 'no');
+                // 只在「从没判过」或「结论前进」时落账，避免同一结论被每轮重写
+                if (_cur !== _want && !_regress) {
+                  p.desireDone = _want;
+                  p.desireWhy = _why;
+                  p.desireAt = lastFloorIdx();
+                  p.desireBy = 'api';
+                } else if (_why && _why !== String(p.desireWhy || '') && !_regress) {
+                  p.desireWhy = _why;   // 结论没变但依据更具体，跟着更新
+                }
+                if (_regress) console.warn('[万界快穿面板] 执念已判为达成，忽略这一轮的否定判定');
+              }
             }
             // 数值夹紧：模型偶尔给「150」「生命 80」「−5」这类东西
             ['hp', 'sp'].forEach(function (k) {
@@ -3526,7 +3626,9 @@
               const people = (Array.isArray(p.npcList) ? p.npcList : []).filter(function (n) {
                 return n && n.name && String(n.met) !== '0';
               });
-              if (!lore.world && !people.length) return false;
+              // 以前靠 lore.world 判断「有没有东西可注入」，现在世界概述不再进注入了，
+              // 改成只要人在副本里就得注入（副本名、身份、执念都在这里）。
+              if (!String(zoneWorld() || '').trim() && !people.length) return false;
               const th = hostWin.TavernHelper || window.TavernHelper;
               if (!th || typeof th.injectPrompt !== 'function') return false;
               let txt = '【本副本恒定设定·每轮照此演绎，不得改动】\n';
@@ -3567,6 +3669,20 @@
               if (p.charMask && _taInBook) _ta.push('叫' + p.charMask);
               if (p.charMaskTitle && _taInBook) _ta.push('身份是' + p.charMaskTitle);
               if (_ta.length) txt += '【搭档】在这个世界' + _ta.join('，') + '。\n';
+              // 原主执念每轮都带上，连判定一起带：不然主模型前楼被折叠之后就不记得还有这回事，
+              // 玩家也不知道自己算完成了没有。
+              if (p.desire && p.desire !== '未明') {
+                txt += '【原主执念】' + p.desire + '\n';
+                const _dd = String(p.desireDone || '');
+                const _dw = String(p.desireWhy || '').trim();
+                if (_dd === 'yes') {
+                  txt += '【执念状态】已了结' + (_dw ? '（依据：' + _dw + '）' : '') + '\n';
+                } else if (_dd === 'no') {
+                  txt += '【执念状态】未了结' + (_dw ? '（依据：' + _dw + '）' : '') + '\n';
+                } else {
+                  txt += '【执念状态】未判定\n';
+                }
+              }
               // 规则不在这里复述：时间、术语、支线、出场、人物位次、播报格式都写在世界书里了，
               // 同一件事说两遍，模型只会挑一份执行，另一份变成互相打架的指令。这里只放世界书里没有的数据。
               try {
@@ -3575,6 +3691,8 @@
                   txt += '【播报】新人进册：' + _ln.join('、') + '\n';
                 }
               } catch (e) {}
+              // 这三行是格式的一部分，不能删。里面填的必须是变量（p.lore 每轮从本副本读到的值），
+              // 一旦某个副本的值错了，要改的是值，不是格式。
               if (lore.world) txt += '世界：' + lore.world + '\n';
               if (lore.fault) txt += '病灶：' + lore.fault + '\n';
               if (lore.end) txt += '走向：' + lore.end + '\n';
@@ -4195,7 +4313,12 @@
               .st-wh-title-count { font-size: 10px; color: var(--wh-text2); margin-left: 5px; letter-spacing: .5px; }
               .st-wh-npc-count { font-size: 11px; color: var(--wh-text2); margin: 0 0 8px 2px; letter-spacing: .5px; }
               /* 主世界：这一整页休眠。压暗、去色，一眼看得出「不是没数据，是不该有」。 */
+              /* 主世界：雷达整块灰掉，点不动 */
+              .st-wh-radar-off { opacity: .38; filter: grayscale(1); pointer-events: none; user-select: none; }
               .st-wh-dormant { background: var(--wh-chip-bg2, rgba(0,0,0,.05)); border: 1px dashed var(--wh-border); opacity: .92; }
+              .st-wh-radar-state { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; padding: 6px 8px;
+                border-radius: 6px; background: var(--wh-chip-bg); font-size: 11px; color: var(--wh-text2); }
+              .st-wh-radar-state > span { flex: 1; min-width: 120px; }
               .st-wh-dormant .st-wh-hint { color: var(--wh-text2); }
               .st-wh-npc-card { display: flex; gap: 10px; align-items: flex-start; background: var(--wh-surface); border: 2px solid var(--wh-text2); border-radius: 5px; padding: 9px 11px; margin-bottom: 8px; box-shadow: inset 0 0 0 1px var(--wh-chip-bd); }
               .st-wh-npc-card.gone { background: var(--wh-surface); border-color: var(--wh-border); opacity: .78; }
@@ -4300,6 +4423,11 @@
               .st-wh-desire-box { margin-top: 11px; background: var(--wh-surface); border: 1px solid var(--wh-brown-mid); border-left: 4px solid var(--wh-text2); border-radius: 4px; padding: 7px 10px 9px; }
               .st-wh-desire-tag { display: inline-block; font-size: 10px; color: var(--wh-text); background: var(--wh-chip-gold-bg); border: 1px solid var(--wh-chip-gold-bd); border-radius: 3px; padding: 0 6px; letter-spacing: 1px; }
               .st-wh-desire-text { margin-top: 6px; font-size: 13px; color: var(--wh-ink); line-height: 1.6; }
+              .st-wh-desire-state { float: right; font-size: 10px; letter-spacing: .5px; border-radius: 3px; padding: 1px 6px;
+                border: 1px solid var(--wh-chip-gold-bd); color: var(--wh-text2); background: var(--wh-chip-gold-bg); }
+              .st-wh-desire-state.on { color: #2F5D3A; border-color: #7FA88A; background: #E4F0E6; }
+              .st-wh-desire-why { margin-top: 4px; font-size: 11px; line-height: 1.6; color: var(--wh-text2); }
+              .st-wh-desire-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
               .st-wh-record-line { margin-top: 11px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
               .st-wh-npc-axis { margin: 5px 0 0; padding: 6px 0 0; border-top: 1px dashed var(--wh-chip-bd); }
@@ -5082,7 +5210,14 @@
                         <div class="st-wh-line"><span class="st-wh-k">马甲</span><span id="st-wh-home-umask">—</span></div>
                         <div class="st-wh-desire-box">
                           <span class="st-wh-desire-tag">执念</span>
+                          <span class="st-wh-desire-state" id="st-wh-home-desire-state">未判定</span>
                           <div class="st-wh-desire-text" id="st-wh-home-desire">未明</div>
+                          <div class="st-wh-desire-why" id="st-wh-home-desire-why"></div>
+                          <div class="st-wh-desire-acts">
+                            <button type="button" class="st-wh-mini-btn" id="st-wh-desire-done">已达成</button>
+                            <button type="button" class="st-wh-mini-btn" id="st-wh-desire-undone">未达成</button>
+                            <button type="button" class="st-wh-mini-btn gray" id="st-wh-desire-reset">交给模型重判</button>
+                          </div>
                         </div>
                         <div class="st-wh-record-line">
                           <button type="button" class="st-wh-album-toggle" id="st-wh-btn-album-toggle">通关纪念册 · <span id="st-wh-home-cleared">0</span></button>
@@ -5262,6 +5397,11 @@
                         <button type="button" class="st-wh-mini-btn" id="st-wh-npc-rebuild">↻ 重算</button>
                         <button type="button" class="st-wh-back-btn" data-goto="home">返回</button>
                       </div>
+                      <div class="st-wh-radar-state" id="st-wh-radar-state">
+                        <span id="st-wh-radar-state-txt">当前判定：—</span>
+                        <button type="button" class="st-wh-mini-btn" id="st-wh-radar-imhome">我在主世界</button>
+                        <button type="button" class="st-wh-mini-btn" id="st-wh-radar-iminst">我在副本</button>
+                      </div>
                       <div class="st-wh-npc-count" id="st-wh-npc-count">同场 0 人 · 共 0 人</div>
                       <div class="st-wh-card st-wh-dormant" id="st-wh-radar-dormant" style="display:none;">
                         <div style="font-weight:bold;margin-bottom:6px;">⛔ 你现在在主世界</div>
@@ -5276,7 +5416,7 @@
                         <summary><span class="st-wh-fold-t">🌍 世界概述</span><span class="st-wh-fold-v" id="st-wh-lore-brief">—</span></summary>
                         <div class="st-wh-fold-body">
                           <div class="st-wh-card st-wh-lore-card">
-                            <div class="st-wh-lore-head"><span>这个世界</span><button type="button" class="st-wh-mini-btn" id="st-wh-lore-edit">✎ 编辑</button></div>
+                            <div class="st-wh-lore-head"><span>这个世界</span><span style="display:flex;gap:6px;"><button type="button" class="st-wh-mini-btn" id="st-wh-lore-edit">✎ 编辑</button><button type="button" class="st-wh-mini-btn gray" id="st-wh-lore-clear">🗑 清空</button></span></div>
                             <div class="st-wh-lore-world" id="st-wh-lore-world">—</div>
                             <div class="st-wh-cast-line"><b>病灶</b><span id="st-wh-lore-fault">—</span></div>
                             <div class="st-wh-cast-line"><b>走向</b><span id="st-wh-lore-end">—</span></div>
@@ -5646,7 +5786,7 @@
             'userMask', 'charMask', 'userMaskTitle', 'charMaskTitle',
             'npcList', 'lore', 'subs', 'pool', 'sale', 'limitedItems', 'qseq',
             'mainQuestTitle', 'mainQuestProgress', 'mainQuestDesc',
-            'mainQuestReward', 'mainQuestRewarded', 'desire', 'date',
+            'mainQuestReward', 'mainQuestRewarded', 'desire', 'desireDone', 'desireWhy', 'desireAt', 'desireBy', 'date',
             'hp', 'sp', 'cond', 'inst'];
 
           // 该把状态存进哪个世界的桶里。这个判断绝不能靠 '__home' 兜底——
@@ -5806,8 +5946,12 @@
             // 否则首页永远是「未建立」，玩家看不出自己现在人在哪。
             try {
               const _bk = appState.loreAt || {};
-              const _lk = String(worldIdOf(opts.toWorld || '__home', false) || '__home');
-              p.lore = _bk[_lk] || {};
+              const _wn = String(opts.toWorld || '').trim();
+              // 关键：新开的副本没有自己的分档，以前这里会 fallback 到 '__home'，
+              // 于是主世界那份「世界／病灶／走向」被原样搬进新副本，再每轮喂给主模型。
+              // 现在没有分档就是空的，等这一轮抽取自己写。
+              const _lk = (_wn && _wn !== '__home') ? String(worldIdOf(_wn, false) || '') : '__home';
+              p.lore = (_lk && _bk[_lk]) ? _bk[_lk] : {};
             } catch (e) { p.lore = {}; }
             p.limitedItems = [];
             // 场景与马甲属于上一个世界的残留：不清就会在新副本第一轮继续显示上个世界的地点、
@@ -5828,6 +5972,10 @@
             // 一律存空，不存「未明 / 暂无主线」：占位值一旦落进档案，就会被当成真数据喂回给模型，
             // 模型照抄占位值，这个字段从此再也填不上。显示层自己有兜底。
             p.desire = '';
+            p.desireDone = '';
+            p.desireWhy = '';
+            p.desireAt = -1;
+            p.desireBy = '';
             if (opts.resetQuestText) {
               p.mainQuestTitle = '';
               p.mainQuestDesc = '';
@@ -6705,6 +6853,26 @@
             }
             setTxt('st-wh-home-date', (p.date || '').trim() || '未记录');
             setTxt('st-wh-home-desire', p.desire || '未明');
+            try {
+              const stEl = hostDoc.getElementById('st-wh-home-desire-state');
+              const whyEl = hostDoc.getElementById('st-wh-home-desire-why');
+              const dd = String(p.desireDone || '');
+              if (stEl) {
+                stEl.className = 'st-wh-desire-state' + (dd === 'yes' ? ' on' : '');
+                stEl.textContent = dd === 'yes'
+                  ? ('已达成' + (p.desireBy === 'user' ? '（你判定）' : ''))
+                  : (dd === 'no'
+                    ? ('未达成' + (p.desireBy === 'user' ? '（你判定）' : ''))
+                    : '未判定');
+              }
+              if (whyEl) {
+                const bits = [];
+                if (p.desireWhy) bits.push('依据：' + p.desireWhy);
+                if (Number(p.desireAt) >= 0) bits.push('判于第 ' + p.desireAt + ' 楼');
+                if (!dd && p.desire && p.desire !== '未明') bits.push('每轮都会重新判断一次；也可直接点下面两个按钮定死');
+                whyEl.textContent = bits.join(' · ');
+              }
+            } catch (e) {}
 
             const tiSpan = hostDoc.getElementById('st-wh-home-titles');
             if (tiSpan) {
@@ -7031,12 +7199,34 @@
             // ============================================================
             const _radarOn = zoneMode() === 'inst';
             try {
+              const _stTxt = hostDoc.getElementById('st-wh-radar-state-txt');
+              if (_stTxt) {
+                const _z = ensureZone();
+                _stTxt.textContent = _radarOn
+                  ? ('当前判定：副本《' + _z.world + '》' + (_z.since >= 0 ? (' · 第 ' + _z.since + ' 楼定的') : '') + ' · v' + VER)
+                  : ('当前判定：主世界 · v' + VER);
+              }
+              // 主世界：整块灰掉、点不了、内容清空。不是"藏起来"，是"这块现在没有意义"。
               const _body = hostDoc.getElementById('st-wh-radar-body');
               const _dorm = hostDoc.getElementById('st-wh-radar-dormant');
-              if (_body) _body.style.display = _radarOn ? '' : 'none';
+              if (_body) {
+                _body.style.display = '';
+                if (_radarOn) _body.classList.remove('st-wh-radar-off');
+                else _body.classList.add('st-wh-radar-off');
+              }
               if (_dorm) _dorm.style.display = _radarOn ? 'none' : 'block';
               const _cnt0 = hostDoc.getElementById('st-wh-npc-count');
               if (_cnt0 && !_radarOn) _cnt0.textContent = '主世界 · 雷达休眠';
+              if (!_radarOn) {
+                ['st-wh-lore-world', 'st-wh-lore-fault', 'st-wh-lore-end', 'st-wh-lore-brief'].forEach(function (id) {
+                  const el = hostDoc.getElementById(id);
+                  if (el) el.textContent = '—';
+                });
+                const _nl = hostDoc.getElementById('st-wh-npc-list');
+                if (_nl) _nl.innerHTML = '';
+                const _mm = hostDoc.getElementById('st-wh-npc-map');
+                if (_mm) _mm.innerHTML = '';
+              }
             } catch (e) {}
 
             // 世界概述（靠 LORE 行驱动；玩家锁过就以玩家为准）
@@ -7045,12 +7235,14 @@
               if (el) el.textContent = v || '—';
             };
             const lore = p.lore || {};
-            setLore('st-wh-lore-world', lore.world || '还没有世界档案。进副本后由 001 交代。');
-            setLore('st-wh-lore-fault', lore.fault);
-            setLore('st-wh-lore-end', lore.end);
+            // 主世界不显示任何世界概述：这一块本来就只对副本成立
+            const _loreOn = zoneMode() === 'inst';
+            setLore('st-wh-lore-world', _loreOn ? (lore.world || '还没有世界档案。进副本后由 001 交代。') : '—');
+            setLore('st-wh-lore-fault', _loreOn ? lore.fault : '');
+            setLore('st-wh-lore-end', _loreOn ? lore.end : '');
             const loreBrief = hostDoc.getElementById('st-wh-lore-brief');
             if (loreBrief) {
-              const w = String(lore.world || '').replace(/\s+/g, '');
+              const w = (_loreOn ? String(lore.world || '') : '').replace(/\s+/g, '');
               loreBrief.textContent = w ? (w.slice(0, 14) + (w.length > 14 ? '…' : '')) : '未建立';
             }
             const loreEditBtn = hostDoc.getElementById('st-wh-lore-edit');
@@ -7519,9 +7711,9 @@
             + '{"posts":[{"author":"037 宿主","title":"标题","body":"正文两三句","tag":"悬赏","likes":12,"replies":[{"a":"昵称","t":"一句话"}]}],"shifts":[{"id":"037","delta":120,"why":"在民国副本捞了一笔"}]}\n'
             + '7. 作者池：论坛里绝大多数是没名没姓的散人。每批都要现编新面孔，格式是「三位编号 + 一个外号」，例如「147 咸鱼」「302 铁皮罐头」「688 睡不醒」。编号在 100 到 999 之间随机取，同一批里不许撞号。外号要像真网名，带点人味和毛病，别一律叫「某某宿主」。\n'
             + '8. 每批最多 1 到 2 条来自固定熟面孔（用户消息里会给在册名册），其余全部是新编的散人。上一批出现过的名字不要再用。\n'
-            + '9. 一次给 6 到 8 条帖子。\n'
+            + '9. 一次给 4 到 6 条帖子，每条正文最多两句、每帖最多两条评论；宁可少写一条，也不要写到一半断掉。\n'
             + '10. 反雷同（这条最容易犯）：用户消息里会列出上一批的题材和名字。这一批的题材必须明显不同，尤其禁止再写「避雷某个古早虐恋本」「男主黑化关地下室」「攻略度卡在 99%」这一整套模板，也禁止换个编号（G-09 变 D-409）就当新帖。名字一个都不许和上一批重复，点赞数也不许照抄。\n'
-            + '11. 标签要分散：6 到 8 条里同一个标签最多 2 条，别一水儿全是避雷或求助。\n'
+            + '11. 标签要分散：同一标签最多 2 条，别一水儿全是避雷或求助。\n'
             + '12. 至少一半的帖子要发生在玩家没去过的世界——论坛是跨世界的，别都围着当前副本转。点赞数在 3 到 260 之间随手取，别每条都一样。';
 
           function forumParse(txt) {
@@ -7556,6 +7748,29 @@
               return { id: String(s.id).replace(/[^0-9A-Za-z]/g, '').slice(0, 4), delta: parseInt(s.delta, 10) || 0, why: String(s.why || '').slice(0, 24) };
             }) : [];
             return { posts: posts, shifts: shifts };
+          }
+
+          // 一批新帖入册：编号、去重、封顶。刷新、重试都走这一条路。
+          function forumAddPosts(posts) {
+            const st = forumState();
+            const seen = {};
+            (st.posts || []).forEach(function (p) {
+              if (p && p.title) seen[String(p.author || '') + '|' + String(p.title)] = 1;
+            });
+            const add = [];
+            (posts || []).forEach(function (p) {
+              if (!p || !p.title) return;
+              const key = String(p.author || '') + '|' + String(p.title);
+              if (seen[key]) return;    // 同一批里重复的、和已有帖子撞车的，丢掉
+              seen[key] = 1;
+              if (typeof p.id !== 'number' || isNaN(p.id)) p.id = st.nextId++;
+              p.time = p.time || Date.now();
+              add.push(p);
+            });
+            if (!add.length) return 0;
+            st.posts = add.concat(st.posts).slice(0, 40);
+            saveState();
+            return add.length;
           }
 
           function forumRefresh(manual) {
@@ -7594,7 +7809,7 @@
 
             const myName = String((appState.player && appState.player.name) || getNames().user || '').trim() || '我';
             // 熟面孔也要轮着来：随机抽 6 个，且避开上一批已经露过面的
-            const _usedNick = (st.posts || []).slice(0, 12).map(function (pp) {
+            const _usedNick = (st.posts || []).slice(0, 8).map(function (pp) {
               return pp ? String(pp.author || '').replace(/^\d+\s*/, '').trim() : '';
             });
             const _pool = rosterState().filter(function (x) { return _usedNick.indexOf(x.name) < 0; })
@@ -7608,7 +7823,7 @@
               if (nick && _recent.indexOf(nick) < 0) _recent.push(nick);
               if (pp.likes) _likes.push(pp.likes);
             });
-            (st.posts || []).slice(0, 10).forEach(function (pp) {
+            (st.posts || []).slice(0, 6).forEach(function (pp) {
               if (!pp) return;
               const t = String(pp.tag || '') + '·' + String(pp.title || '').replace(/^【[^】]*】/, '').slice(0, 12);
               if (_tops.indexOf(t) < 0) _tops.push(t);
@@ -7627,20 +7842,35 @@
             callSecondaryAPI([
               { role: 'system', content: FORUM_SYS },
               { role: 'user', content: '当前局内环境：\n' + forumCtx() + '\n我的名字（指名时用 @' + myName + '）：' + myName + '\n轰动度：' + forumBuzz() + '\n' + rosterLine + '\n' + recentLine + '\n' + titleLine + '\n' + likeLine + '\n' + dirLine + '\n\n请生成新一批帖子与名册变动 JSON。' }
-            ], 1800).then(function (txt) {
+            ], 3200).then(function (txt) {
               const parsed = forumParse(txt);
-              const posts = parsed.posts;
+              const posts = parsed.posts || [];
+              const shifts = parsed.shifts || [];
+              // 副 API 的输出被 max_tokens 截断过：可能只剩一条，甚至一条都没补回来。
+              // 以前这里直接「再点一次」，玩家看到的就是「第一次什么都没有，第二次只出来一条」。
+              // 现在面板自己用精简版再要一次，不要玩家当人肉重试器。
+              if (posts.length >= 3) return { posts: posts, shifts: shifts, retried: false };
+              return callSecondaryAPI([
+                { role: 'system', content: '只输出 JSON，不要解释。格式：{"posts":[{"author":"302 铁皮罐头","title":"标题","body":"一句正文","tag":"灌水","likes":12,"replies":[{"a":"688 睡不醒","t":"一句话"}]}],"shifts":[]}' },
+                { role: 'user', content: '快穿局论坛，换一批 4 条帖子。作者用「三位编号 + 外号」现编，不要用这些名字：' +
+                  _usedNick.slice(0, 6).join('、') + '。题材避开：' + (_tops.slice(0, 4).join(' / ') || '无') +
+                  '。每帖正文一句，评论最多一条。只输出 JSON。' }
+              ], 2000).then(function (t2) {
+                const p2 = forumParse(t2);
+                return { posts: posts.concat(p2.posts || []), shifts: shifts.concat(p2.shifts || []), retried: true };
+              });
+            }).then(function (res) {
+              const posts = (res && res.posts) || [];
               if (!posts.length) {
-                say('拿到回话了，但里面没有能用的帖子，多半是格式跑偏了。再点一次。');
+                say('拿到回话了，但里面没有能用的帖子——多半是输出被截断。再点一次，或者把副 API 的模型换一个更听话的。');
                 showToast('论坛没刷出东西，再试一次');
                 return;
               }
-              st.posts = posts.concat(st.posts).slice(0, 40);
-              saveState();
+              const added = forumAddPosts(posts);
               renderForum();
-              if (parsed.shifts.length) applyRosterShifts(parsed.shifts);
+              if (res.shifts && res.shifts.length) applyRosterShifts(res.shifts);
               const atMe = posts.filter(function (x) { return x.atMe; }).length;
-              showToast('论坛刷新了 ' + posts.length + ' 条' + (atMe ? '，有人 @ 了你' : ''));
+              showToast('论坛刷新了 ' + added + ' 条' + (atMe ? '，有人 @ 了你' : '') + (res.retried ? '（补要了一次）' : ''));
             }).catch(function (e) {
               const why = (e && e.message) ? e.message : '副 API 无响应';
               say('刷新失败：' + why);
@@ -8253,6 +8483,23 @@
                 renderAllViews();
                 showToast('🔒 世界档案已锁定，模型再给也不会覆盖');
               };
+              // 面板里的世界概述是副 API 从正文读出来的一句评语，读歪了就会一直挂在那里。
+              // 觉得它不对：一键清掉，并锁住，别让下一轮再写回来。
+              const clearBtn = modal.querySelector('#st-wh-lore-clear');
+              if (clearBtn) clearBtn.onclick = function () {
+                appState.player.lore = {};
+                try {
+                  const k = String(worldIdOf(zoneWorld() || '__home', false) || '__home');
+                  if (appState.loreAt) delete appState.loreAt[k];
+                } catch (e) {}
+                if (!appState.flags) appState.flags = {};
+                appState.flags.loreLocked = true;
+                saveState();
+                try { injectLore(); } catch (e) {}
+                box.style.display = 'none';
+                renderAllViews();
+                showToast('🗑 已清空这个世界的概述，并锁住不再自动写');
+              };
               if (unlockBtn) unlockBtn.onclick = function () {
                 if (appState.flags) appState.flags.loreLocked = false;
                 saveState();
@@ -8269,7 +8516,6 @@
               const pp = PLACEMENTS_LIST[Math.floor(Math.random() * PLACEMENTS_LIST.length)];
               // 「自定义」要靠玩家自己写设定，随机会抽出个空指令，排除掉
               const gg = GENRES_LIST[Math.floor(Math.random() * (GENRES_LIST.length - 1))];
-              // 点了就是进了：副本名当场定下来，面板立刻切到这个世界。抽不到正文也不会锁在半路。
               try { enterDungeon(rw.name); } catch (e) {}
               sendAndTriggerAI('[进入新副本]\n[世界]: ' + rw.name + '\n[记忆模式]: ' + appState.player.mode + '\n[宿命关系]: ' + rr.name + '\n[落点]: ' + pp.name + '\n[原作类型]: ' + gg.name, true, { onSent: markBound });
             };
@@ -8322,15 +8568,16 @@
             };
             modal.querySelector('#st-wh-compass-send').onclick = function () {
               const cmd = modal.querySelector('#st-wh-compass-preview').value.trim();
-              const _w = selectedCompass.world || '新世界';
+              const _mm = cmd.match(/\[世界\]\s*[:：]\s*([^\n]+)/);
+              const _dn = String(_mm ? _mm[1] : (selectedCompass.world || '新世界')).trim().slice(0, 24);
               // 先把这个世界的人排好，再发正文：面板一进来就能看见「我是谁、这里都有谁」
               try {
                 const _g = selectedCompass.genre || '';
                 const _c = (modal.querySelector('#st-wh-custom-world-input') || {}).value || '';
-                generateWorldCast(_w, _g, _c);
+                generateWorldCast(String(_mm ? _mm[1] : selectedCompass.world || '新世界'), _g, _c);
               } catch (e) {}
               // 玩家按下发送 = 已经决定进这个副本。副本名当场写死，后面正文再怎么叫都改不了它。
-              try { enterDungeon(_w); } catch (e) {}
+              try { enterDungeon(_dn); } catch (e) {}
               sendAndTriggerAI(cmd, true, { onSent: markBound });
             };
 
@@ -8659,6 +8906,72 @@
               showToast('🗑 已重置');
             };
 
+            // —— 执念判定：玩家可以自己拍板，拍完就锁，模型不再改 ——
+            (function () {
+              const setDone = function (v, label) {
+                const p = appState.player;
+                if (!p.desire || p.desire === '未明') { showToast('这个副本还没抽到执念原文，先跑一楼'); return; }
+                p.desireDone = v;
+                p.desireBy = 'user';
+                p.desireWhy = '玩家自己判定的（' + label + '）';
+                p.desireAt = (function () {
+                  try { const all = chatSegments(); return all.length ? all[all.length - 1].idx : -1; } catch (e) { return -1; }
+                })();
+                setPin('desireDone', v);
+                saveState();
+                try { commitCurrentStateToFloor(); } catch (e) {}
+                try { renderAllViews(); } catch (e) {}
+                try { syncLoreInjection(); } catch (e) {}
+                showToast(v === 'yes' ? '✅ 记为已达成（已锁）' : '❌ 记为未达成（已锁）');
+              };
+              const d1 = modal.querySelector('#st-wh-desire-done');
+              const d2 = modal.querySelector('#st-wh-desire-undone');
+              const d3 = modal.querySelector('#st-wh-desire-reset');
+              if (d1) d1.onclick = function () { setDone('yes', '已达成'); };
+              if (d2) d2.onclick = function () { setDone('no', '未达成'); };
+              if (d3) d3.onclick = function () {
+                const p = appState.player;
+                p.desireDone = '';
+                p.desireWhy = '';
+                p.desireAt = -1;
+                p.desireBy = '';
+                clearPin('desireDone');
+                saveState();
+                try { renderAllViews(); } catch (e) {}
+                try { syncLoreInjection(); } catch (e) {}
+                showToast('已解锁，下一轮交给模型重新判断');
+              };
+            })();
+
+            // —— 雷达页上的判定条：任何人都能在这一页一眼看到「面板认为我在哪」，并一键掰回来 ——
+            (function () {
+              const homeBtn = modal.querySelector('#st-wh-radar-imhome');
+              const instBtn = modal.querySelector('#st-wh-radar-iminst');
+              if (homeBtn) homeBtn.onclick = function () {
+                // 玩家说在主世界，那就存下当前这份账（别丢），再回主世界
+                leaveDungeon({ discard: false });
+                appState.player.status = '原主世界·待机中';
+                saveState();
+                try { renderAllViews(); } catch (e) {}
+                showToast('已切回主世界，雷达休眠');
+              };
+              if (instBtn) instBtn.onclick = function () {
+                const p = appState.player;
+                const guess = zoneWorld() || String(p.place || '').trim() || (String(p.world || '') !== '暂未进入副本' ? String(p.world || '') : '');
+                let nm = guess;
+                try {
+                  if (hostWin.prompt) {
+                    const r = hostWin.prompt('这个副本叫什么？（填副本名，不要填地点）', guess || '');
+                    if (r === null) return;
+                    nm = String(r).trim();
+                  }
+                } catch (e) { nm = guess; }
+                if (!nm) { showToast('先填一个副本名'); return; }
+                enterDungeon(nm);
+                showToast('已切到副本《' + nm + '》');
+              };
+            })();
+
             // —— 手动修正 ——
             (function () {
               const q = function (id) { return modal.querySelector('#' + id); };
@@ -8986,10 +9299,26 @@
                 };
               },
               floors: function () { return chatSegments(); },
+              forumAdd: function (list) { return forumAddPosts(list); },
+              loreAt: function (k, v) {
+                if (!appState.loreAt) appState.loreAt = {};
+                if (k === undefined) return JSON.parse(JSON.stringify(appState.loreAt));
+                appState.loreAt[String(k)] = v;
+                return true;
+              },
+              forumPosts: function () { return JSON.parse(JSON.stringify(forumState().posts || [])); },
               pin: function (f, v) { setPin(f, v); saveState(); return true; },
               set: function (f, v) { appState.player[f] = v; saveState(); return true; },
               unpin: function (f) { const r = clearPin(f); saveState(); return r; },
               heal: function () { return selfHealInstanceFlag(); },
+              migrate: function () { return migrateLegacyInstance(); },
+              forceLegacy: function (w) {
+                appState.zone = { mode: 'inst', world: String(w || ''), since: -1, by: 'legacy' };
+                appState.player.inst = true;
+                appState.player.world = String(w || '');
+                appState.activeWorld = String(w || '');
+                return true;
+              },
               enter: function (n) { return enterDungeon(n); },
               leave: function (o) { return leaveDungeon(Object.assign({ settle: true }, o || {})); },
               sync: function () { return autoSync({ manual: true }); },
