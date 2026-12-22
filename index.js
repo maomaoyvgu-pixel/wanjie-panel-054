@@ -90,14 +90,6 @@
               mainQuestDesc: '',
               mainQuestProgress: '0',
               mainQuestReward: '0/100',
-              desire: '',
-                          // 原主执念的进度：每轮由抽取器自己判，玩家不参与。
-              // 只走五档 0/25/50/75/100，满 100 才算达成；只许往上走，不许倒回。
-              desirePct: '',         // '' 未判定 / 0 / 25 / 50 / 75 / 100
-              desireDone: '',        // 由 desirePct 推出来：100 是 'yes'，其余是 ''
-              desireWhy: '',         // 判定依据，必须指到正文里的具体事
-              desireAt: -1,          // 在第几楼判定的
-              desireBy: '',          // 谁判的（现在恒为 'api'；'user' 只留给旧存档）
               hp: '100',
               sp: '100',
               cond: '正常',
@@ -553,7 +545,6 @@
               p.mainQuestProgress = '0';
               p.mainQuestReward = '0/100';
               p.mainQuestRewarded = false;
-              p.desire = '';
               p.affinityPaid = {};
               appState.affinityPaid = {};
               appState.affinityShown = {};
@@ -606,17 +597,9 @@
             appState.pendingExit = false;
             appState.holdState = false;
             if (opts.settle && lastId >= 0) appState.settleUntil = lastId;
-            // 把钱和东西之外，唯一带得出副本的就是「执念了没」。离开的这一刻先记下来，
-            // 之后模型写结算时 mergeCleared 会把这句话补进通关册。
+            // 先落一条，免得模型这轮干脆不写通关册，这个副本就没进册子
             if (opts.settle && from) {
               try {
-                appState.lastSettle = {
-                  world: from,
-                  desire: String(appState.player.desire || ''),
-                  done: String(appState.player.desireDone || ''),
-                  why: String(appState.player.desireWhy || '')
-                };
-                // 先落一条，免得模型这轮干脆不写通关册，执念就成了从来没判过
                 mergeCleared([{ world: from, rank: '', note: '', title: '' }]);
               } catch (e) {}
             }
@@ -1357,7 +1340,7 @@
                   // 会被当成「这条命令已经办过」跳过，玩家怎么敲都进不去。
                   z.cmdAt = -1;
                   appState.activeWorld = '';
-                  // 面板上留着的副本数据（人、世界概述、执念）也换回主世界那一份，
+                  // 面板上留着的副本数据（人、世界概述）也换回主世界那一份，
                   // 不然会变成「判定在主世界、页面还在讲副本」。主世界那份没存过就什么都不动。
                   try { loadWorldSlice('__home'); } catch (e) {}
                   ensureZone();
@@ -1476,15 +1459,6 @@
               if (!name || name === '暂未进入副本' || name === '原世界') return;
               const rank = String((item.rank) || '').trim().toUpperCase().slice(0, 2);
               let note = String((item.note) || '').trim();
-              // 执念结论跟着这一趟的结算一起进册子。模型写结算时十次有八次不提执念，
-              // 那就没人记得这个副本到底了没了一桩心事——所以由面板补一句。
-              try {
-                const ls = appState.lastSettle;
-                if (ls && ls.world === name) {
-                  const suf = ls.done === 'yes' ? '·执念已成' : (ls.done === 'no' ? '·执念未了' : '·执念未判定');
-                  if (note.indexOf('执念') < 0) note = (note ? note + ' ' : '') + '执念：' + (ls.desire || '未明') + ' ' + suf;
-                }
-              } catch (e) {}
               const title = String((item.title) || '').trim();
               const exist = p.cleared.filter(function (x) { return x.world === name; })[0];
               if (exist) {
@@ -1669,8 +1643,7 @@
             '"coinDelta":"这一轮净收支的星币整数，收入为正、支出为负，正文没提就写 0（只报变动，不要报余额）","scene":"人在哪儿。城市加地点，最多带一栋楼，不写设施名、不写功能说明；超过 14 个字就砍","npcs":"同场的人，没有写无",' +
             '"userMask":"我方在这个世界的具体姓名，是人名不是场合身份","userMaskTitle":"我方在这个世界长期成立的身份，如「沈家二小姐」「沈氏继承人」；当场的座位、场合身份不算","charMask":"跟随穿越的那位在这个世界的具体姓名；正文没给名字就留空","charMaskTitle":"跟随穿越的那位在这个世界长期成立的身份；当场的「宾客」「来客」不算",' +
             '"hp":"生命 0~100 纯数字","sp":"体力 0~100 纯数字","cond":"身体状态，几个字（正常/轻伤/重伤/中毒/昏迷）",' +
-            '"date":"世界内日期时刻原文，如 2024年10月01日 08:00","desire":"原主执念原句，没变就照抄上一次",' +
-            '"desirePct":"原主执念的完成度，只能填 0、25、50、75、100 这五个数字之一，不带百分号；按正文里实际办成到哪一步来给（一点没动是 0，办成一小半 25，过半 50，还差最后一步 75，真办成了才 100）；这一轮看不出来就照抄上一次，不许猜","desireWhy":"判定依据，一句话，必须指出这一轮正文里的哪件事；没有依据就留空",' +
+            '"date":"世界内日期时刻原文，如 2024年10月01日 08:00",' +
             '"mainQuestTitle":"主线标题","mainQuestDesc":"这几段的进展，一句话",' +
             '"deltas":[1,0,2],' +
             '"subs":[{"desc":"已接支线","status":"进行中/可交付/已完成/已过期","reward":"奖励","due":"截止，没变就原样照抄"}],' +
@@ -2751,7 +2724,6 @@
               mainQuestTitle: isPlaceholder(p.mainQuestTitle) ? '' : p.mainQuestTitle, mainQuestProgress: p.mainQuestProgress,
               mainQuestDesc: isPlaceholder(p.mainQuestDesc) ? '' : p.mainQuestDesc, subs: p.subs, sale: p.sale, bag: p.bag,
               hp: p.hp, sp: p.sp, cond: p.cond, date: p.date,
-              desire: isPlaceholder(p.desire) ? '' : p.desire,
               lore: p.lore, npcList: p.npcList
             });
 
@@ -2962,7 +2934,7 @@
           }
 
           // 占位值 = 「还没抽到」。它只能用于显示层兜底，绝不能存下来再当数据喂回给模型：
-          // 模型读到「执念：未明」会照抄「未明」，读到「主线：暂无主线」会照抄「暂无主线」，
+          // 模型读到「主线：暂无主线」会照抄「暂无主线」，
           // 一旦存进档案就等于把这个字段判了死刑。
           function isPlaceholder(v) {
             const s = String(v === undefined || v === null ? '' : v).trim();
@@ -3018,51 +2990,6 @@
             if (o.mainQuestTitle !== undefined && o.mainQuestTitle !== null && !isPinned('mainQuestTitle')) {
               const _t = String(o.mainQuestTitle).trim();
               if (!isPlaceholder(_t) && isPlaceholder(p.mainQuestTitle)) p.mainQuestTitle = _t.slice(0, 30);
-            }
-            // 执念：一个副本只有一句，首次抽到就冻住。世界书写明「执念不得改写」，
-            // 所以它不跟着每轮重抽走 —— 每轮重抽只会越抽越散，最后连原句都留不下。
-            if (o.desire !== undefined && o.desire !== null && !isPinned('desire')) {
-              const _d = String(o.desire).trim();
-              if (!isPlaceholder(_d) && isPlaceholder(p.desire)) p.desire = _d.slice(0, 150);
-            }
-
-            // 执念进度：这件事只有系统判，玩家不参与，也不是选项。
-            // 只走 0/25/50/75/100 五档，满 100 才算达成；只许往上走，不许倒回
-            // （模型下一轮又觉得「好像还没办成」，会把已经拿到的进度抹掉）。
-            if (!isPinned('desirePct') && !isPinned('desireDone')) {
-              const _why = String(o.desireWhy || '').trim().slice(0, 80);
-              // 老字段也认：模型偶尔还会按旧格式给 yes/no，当成 100 档处理
-              let _tier = null;
-              if (o.desirePct !== undefined && o.desirePct !== null && String(o.desirePct).trim() !== '') {
-                const _m = String(o.desirePct).match(/\d+/);
-                if (_m) {
-                  const _n = parseInt(_m[0], 10);
-                  if (!isNaN(_n)) {
-                    // 落到最近的一档，免得模型给 60、90 这种不在档上的数
-                    const _T = [0, 25, 50, 75, 100];
-                    _tier = _T.reduce(function (a, b) { return Math.abs(b - _n) < Math.abs(a - _n) ? b : a; }, 0);
-                  }
-                }
-              } else if (o.desireDone !== undefined && o.desireDone !== null) {
-                const _dd = String(o.desireDone).trim().toLowerCase();
-                if (/^(yes|true|1|是|已完成|完成|达成)$/.test(_dd)) _tier = 100;
-                else if (/^(no|false|0|否|未完成|没完成|未达成)$/.test(_dd)) _tier = 0;
-              }
-              if (_tier !== null) {
-                const _curRaw = String(p.desirePct === undefined || p.desirePct === null ? '' : p.desirePct).trim();
-                const _cur = _curRaw === '' ? null : Number(_curRaw);
-                const _next = (_cur === null || isNaN(_cur)) ? _tier : Math.max(_cur, _tier);
-                const _changed = (_cur === null || isNaN(_cur) || _next !== _cur);
-                p.desirePct = String(_next);
-                p.desireDone = _next >= 100 ? 'yes' : '';
-                if (_changed) {
-                  p.desireAt = lastFloorIdx();
-                  p.desireBy = 'api';
-                  if (_why) p.desireWhy = _why;
-                } else if (_why && _why !== String(p.desireWhy || '')) {
-                  p.desireWhy = _why;   // 档位没变但依据更具体，跟着更新
-                }
-              }
             }
             // 数值夹紧：模型偶尔给「150」「生命 80」「−5」这类东西
             ['hp', 'sp'].forEach(function (k) {
@@ -3810,7 +3737,7 @@
                 return n && n.name && String(n.met) !== '0';
               });
               // 以前靠 lore.world 判断「有没有东西可注入」，现在世界概述不再进注入了，
-              // 改成只要人在副本里就得注入（副本名、身份、执念都在这里）。
+              // 改成只要人在副本里就得注入（副本名、身份都在这里）。
               if (!String(zoneWorld() || '').trim() && !people.length) return false;
               const th = hostWin.TavernHelper || window.TavernHelper;
               if (!th || typeof th.injectPrompt !== 'function') return false;
@@ -3852,20 +3779,6 @@
               if (p.charMask && _taInBook) _ta.push('叫' + p.charMask);
               if (p.charMaskTitle && _taInBook) _ta.push('身份是' + p.charMaskTitle);
               if (_ta.length) txt += '【搭档】在这个世界' + _ta.join('，') + '。\n';
-              // 原主执念每轮都带上，连判定一起带：不然主模型前楼被折叠之后就不记得还有这回事，
-              // 玩家也不知道自己算完成了没有。
-              if (p.desire && p.desire !== '未明') {
-                txt += '【原主执念】' + p.desire + '\n';
-                const _dd = String(p.desireDone || '');
-                const _dw = String(p.desireWhy || '').trim();
-                if (_dd === 'yes') {
-                  txt += '【执念状态】已了结' + (_dw ? '（依据：' + _dw + '）' : '') + '\n';
-                } else if (_dd === 'no') {
-                  txt += '【执念状态】未了结' + (_dw ? '（依据：' + _dw + '）' : '') + '\n';
-                } else {
-                  txt += '【执念状态】未判定\n';
-                }
-              }
               // 规则不在这里复述：时间、术语、支线、出场、人物位次、播报格式都写在世界书里了，
               // 同一件事说两遍，模型只会挑一份执行，另一份变成互相打架的指令。这里只放世界书里没有的数据。
               try {
@@ -4603,14 +4516,6 @@
               .st-wh-world-state { color: var(--wh-text2); }
               .st-wh-line { display: flex; align-items: flex-start; font-size: 12px; line-height: 1.6; color: var(--wh-ink); margin-top: 6px; word-break: break-word; }
               .st-wh-line .st-wh-k { margin-top: 2px; flex: 0 0 auto; }
-              .st-wh-desire-box { margin-top: 11px; background: var(--wh-surface); border: 1px solid var(--wh-brown-mid); border-left: 4px solid var(--wh-text2); border-radius: 4px; padding: 7px 10px 9px; }
-              .st-wh-desire-tag { display: inline-block; font-size: 10px; color: var(--wh-text); background: var(--wh-chip-gold-bg); border: 1px solid var(--wh-chip-gold-bd); border-radius: 3px; padding: 0 6px; letter-spacing: 1px; }
-              .st-wh-desire-text { margin-top: 6px; font-size: 13px; color: var(--wh-ink); line-height: 1.6; }
-              /* 执念进度：只显示系统判到的那一档，没有按钮，点不了 */
-              .st-wh-desire-pct { float: right; font-size: 10px; letter-spacing: .5px; border-radius: 9px; padding: 1px 8px;
-                border: 1px solid var(--wh-chip-gold-bd); color: var(--wh-text2); background: var(--wh-chip-gold-bg); }
-              .st-wh-desire-pct.done { color: #2F5D3A; border-color: #7FA88A; background: #E4F0E6; }
-              .st-wh-desire-why { margin-top: 4px; font-size: 11px; line-height: 1.6; color: var(--wh-text2); }
               .st-wh-record-line { margin-top: 11px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
               .st-wh-npc-axis { margin: 5px 0 0; padding: 6px 0 0; border-top: 1px dashed var(--wh-chip-bd); }
@@ -5330,7 +5235,6 @@
               .st-wh-npc-card,
               .st-wh-npc-card2,
               .st-wh-quest-card,
-              .st-wh-desire-box,
               .st-wh-api-item,
               .st-wh-sys-card,
               .st-wh-forum-post,
@@ -5344,7 +5248,6 @@
                 border-radius: 14px !important;
                 box-shadow: none !important;
               }
-              .st-wh-desire-box { border-left: 3px solid var(--wh-accent-deep) !important; }
               .st-wh-lore-card { border-left: 3px solid var(--wh-accent-lt) !important; }
               .st-wh-cast-card { border-left: 3px solid var(--wh-border) !important; }
 
@@ -5720,12 +5623,6 @@
                         <div class="st-wh-line"><span class="st-wh-k">场景</span><span id="st-wh-home-scene">—</span></div>
                         <div class="st-wh-line"><span class="st-wh-k">时空</span><span class="st-wh-world-val"><span id="st-wh-home-world">主世界</span><span class="st-wh-world-dot">·</span><span class="st-wh-world-state" id="st-wh-home-status">待机中</span></span></div>
                         <div class="st-wh-line"><span class="st-wh-k">马甲</span><span id="st-wh-home-umask">—</span></div>
-                        <div class="st-wh-desire-box">
-                          <span class="st-wh-desire-tag">执念</span>
-                          <span class="st-wh-desire-pct" id="st-wh-home-desire-pct">—</span>
-                          <div class="st-wh-desire-text" id="st-wh-home-desire">未明</div>
-                          <div class="st-wh-desire-why" id="st-wh-home-desire-why"></div>
-                        </div>
                         <div class="st-wh-record-line">
                           <button type="button" class="st-wh-album-toggle" id="st-wh-btn-album-toggle">通关纪念册 · <span id="st-wh-home-cleared">0</span></button>
                           <button type="button" class="st-wh-album-toggle" id="st-wh-btn-rank-toggle">快穿局排名 · 第 <span id="st-wh-home-rank">—</span> 名</button>
@@ -5981,7 +5878,7 @@
                       <div class="st-wh-composer">
                         <div style="display:flex;gap:6px;flex-wrap:wrap;">
                           <button type="button" class="st-wh-mini-btn amber" data-sys-quick="点评处境|评价一下我眼下的处境">喊001点评当前处境</button>
-                          <button type="button" class="st-wh-mini-btn amber" data-sys-quick="询问破局|关于原主的执念和当前主线，我下一步从哪儿破局最划算">询问破局建议</button>
+                          <button type="button" class="st-wh-mini-btn amber" data-sys-quick="询问破局|关于当前主线，我下一步从哪儿破局最划算">询问破局建议</button>
                           <button type="button" class="st-wh-mini-btn amber" data-sys-quick="斗嘴|你这破系统是不是又在看我笑话">跟001斗嘴</button>
                         </div>
                         <div style="display:flex;gap:8px;margin-top:4px;">
@@ -6293,7 +6190,7 @@
             'userMask', 'charMask', 'userMaskTitle', 'charMaskTitle',
             'npcList', 'lore', 'subs', 'pool', 'sale', 'limitedItems', 'qseq',
             'mainQuestTitle', 'mainQuestProgress', 'mainQuestDesc',
-            'mainQuestReward', 'mainQuestRewarded', 'desire', 'desirePct', 'desireDone', 'desireWhy', 'desireAt', 'desireBy', 'date',
+            'mainQuestReward', 'mainQuestRewarded', 'date',
             'hp', 'sp', 'cond', 'inst'];
 
           // 该把状态存进哪个世界的桶里。这个判断绝不能靠 '__home' 兜底——
@@ -6493,12 +6390,6 @@
             p.date = '';
             // 一律存空，不存「未明 / 暂无主线」：占位值一旦落进档案，就会被当成真数据喂回给模型，
             // 模型照抄占位值，这个字段从此再也填不上。显示层自己有兜底。
-            p.desire = '';
-            p.desirePct = '';
-            p.desireDone = '';
-            p.desireWhy = '';
-            p.desireAt = -1;
-            p.desireBy = '';
             if (opts.resetQuestText) {
               p.mainQuestTitle = '';
               p.mainQuestDesc = '';
@@ -6571,7 +6462,7 @@
             const keep = { coins: p.coins, bag: p.bag, avatar: p.avatar, sys: p.sys, mode: p.mode, relation: p.relation };
             // 先把「推出来的剧情账」整份清掉
             ['scene', 'place', 'npcs', 'userMask', 'charMask', 'userMaskTitle', 'charMaskTitle',
-              'mainQuestTitle', 'mainQuestDesc', 'desire', 'desirePct', 'desireDone', 'desireWhy', 'date', 'lore'].forEach(function (k) { p[k] = ''; });
+              'mainQuestTitle', 'mainQuestDesc', 'date', 'lore'].forEach(function (k) { p[k] = ''; });
             p.mainQuestProgress = '0';
             p.mainQuestReward = '0/100';
             p.mainQuestRewarded = false;
@@ -7432,25 +7323,6 @@
               condChip.className = 'st-wh-cond-chip ' + (bad ? 'lv-bad' : (warn ? 'lv-warn' : 'lv-ok'));
             }
             setTxt('st-wh-home-date', (p.date || '').trim() || '未记录');
-            setTxt('st-wh-home-desire', p.desire || '未明');
-            try {
-              const pctEl = hostDoc.getElementById('st-wh-home-desire-pct');
-              const whyEl = hostDoc.getElementById('st-wh-home-desire-why');
-              const _raw = String(p.desirePct === undefined || p.desirePct === null ? '' : p.desirePct).trim();
-              const _pct = _raw === '' ? null : Number(_raw);
-              if (pctEl) {
-                const _has = (_pct !== null && !isNaN(_pct));
-                pctEl.className = 'st-wh-desire-pct' + (_has && _pct >= 100 ? ' done' : '');
-                // 还没判就写「未判定」，判过就只写那一档，不给选项、不给按钮
-                pctEl.textContent = _has ? (String(_pct) + '%') : '未判定';
-              }
-              if (whyEl) {
-                const bits = [];
-                if (p.desireWhy) bits.push('依据：' + p.desireWhy);
-                if (Number(p.desireAt) >= 0) bits.push('判于第 ' + p.desireAt + ' 楼');
-                whyEl.textContent = bits.join(' · ');
-              }
-            } catch (e) {}
 
             const tiSpan = hostDoc.getElementById('st-wh-home-titles');
             if (tiSpan) {
