@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.7.7';
+          const VER = '1.8.1';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -1649,7 +1649,7 @@
             '"subs":[{"desc":"已接支线","status":"进行中/可交付/已完成/已过期","reward":"奖励","due":"截止，没变就原样照抄"}],' +
             '"sale":[{"name":"限时商品","price":"价格","expire":"剩余上架时间","desc":"效果"}],' +
             '"bag":["12个格子，空位写空置格"],' +
-            '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字","zones":["这个世界的 6~8 个场域名，两个到五个字的词，如书房、庭院、商会、码头、城外"]},' +
+            '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字","plot":"原剧情要点：起承转合写全，不超过220字","zones":["这个世界的 6~8 个场域名，两个到五个字的词，如书房、庭院、商会、码头、城外"]},' +
             '"npcList":[{"name":"姓名","met":"1=已经照过面，0=只闻其名还没见人","tag":"伪主角/原主角/{{char}}，只能是这三个之一，分不清就留空","affinity":"好感 0~100 的整数；伪主角留空，其余人都要填","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
             '"sys":{"persona":"当前性格","sysLine":"001 看到这一轮最想吐槽的一句话，30字内，可以阴阳，可以空"},' +
             '"cleared":[{"world":"结算的副本名","rank":"S/A/B/C","note":"一句话结局","title":"称号"}],' +
@@ -2795,6 +2795,7 @@
               'lore.world 写这个世界是什么地方、什么时代、什么规矩；lore.fault 写它正在出什么毛病；lore.end 写如果没人管会烂成什么样。' +
               '世界全貌按角色卡原设定写，正文没交代的部分以角色卡为准，两边都没有就留空，不许编。' +
               'lore.zones 是这个世界的场域清单，开场那轮给 6~8 个短名（书房、庭院、商会、码头、城外这种），之后没变就原样照抄。' +
+              'lore.plot 记的是这本原书本来该发生什么，按起、承、转、合四段写全，不超过 220 字；只在刚进这个副本的前两三轮写，写下来之后就原样照抄，一个字不许改，除非这一轮换了副本。世界不该一轮一个说法。' +
               'npcList 只收三种人，多一个都不收：伪主角、原主角、{{char}}。' +
               'met 是「见过没有」：正文里露了面的写 1；开场那轮把这个世界里本来就有分量、这一局会反复出场的人一并列上，' +
               '正文还没让他出场的写 0，身份按原作设定填好，等他出场再把 met 改成 1。' +
@@ -3237,10 +3238,18 @@
                 // 人就会被安排住进上一个世界的地名里。
                 // 场域清单只沿用到「同一个副本」为止。副本没换就一直沿用，换了就等新的一轮重建。
                 const _prevZones = (p.lore && Array.isArray(p.lore.zones)) ? p.lore.zones : [];
+                // 世界骨架只写一次：写下来之后就不再改，换副本才重写。
+                // 每轮重写等于每轮把世界重新概括一遍，几十轮下来就不是同一个地方了。
+                const _oldLore = (p.lore && typeof p.lore === 'object') ? p.lore : {};
+                const _keepLore = function (k) {
+                  const _old = String(_oldLore[k] || '').trim();
+                  return _old || String(o.lore[k] || '').trim();
+                };
                 p.lore = {
                   world: String(o.lore.world || '').trim(),
                   fault: String(o.lore.fault || '').trim(),
                   end: String(o.lore.end || '').trim(),
+                  plot: _keepLore('plot'),
                   zones: (Array.isArray(o.lore.zones) && o.lore.zones.length)
                     ? o.lore.zones.map(function (z) { return String(z || '').trim(); }).filter(Boolean).slice(0, 10)
                     : _prevZones
@@ -3792,6 +3801,7 @@
               if (lore.world) txt += '世界：' + lore.world + '\n';
               if (lore.fault) txt += '病灶：' + lore.fault + '\n';
               if (lore.end) txt += '走向：' + lore.end + '\n';
+              if (lore.plot) txt += '原剧情：' + lore.plot + '\n';
               if (Array.isArray(lore.zones) && lore.zones.length) {
                 txt += '场域：' + lore.zones.join('、') + '\n';
                 txt += '边界：这个世界的人和地就在上面这些里面。别处的人、别处的地名、别处的住处不许搬进来，这个世界的人也不住别处。\n';
@@ -8926,11 +8936,11 @@
                 else box.style.display = 'none';
               };
               if (saveBtn) saveBtn.onclick = function () {
-                appState.player.lore = {
+                appState.player.lore = Object.assign({}, appState.player.lore || {}, {
                   world: box.querySelector('#st-wh-lore-e-world').value.trim(),
                   fault: box.querySelector('#st-wh-lore-e-fault').value.trim(),
                   end: box.querySelector('#st-wh-lore-e-end').value.trim()
-                };
+                });
                 if (!appState.flags) appState.flags = {};
                 appState.flags.loreLocked = true;
                 saveState();
