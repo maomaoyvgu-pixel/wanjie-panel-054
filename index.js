@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.8.2';
+          const VER = '1.9.0';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -152,7 +152,7 @@
           const WORLDS_LIST = [
             { id: 'w01', icon: '🎞️', name: '十里洋场·民国风云', tag: '民国乱世' },
             { id: 'w02', icon: '📻', name: '岁月如歌·复古年代', tag: '七八十年代' },
-            { id: 'w03', icon: '🌃', name: '维港夜色·九十年代港风', tag: '九十年代港城' },
+            { id: 'w03', icon: '🌃', name: '九零港风', tag: '九十年代港城' },
             { id: 'w04', icon: '🏯', name: '凤阙龙章·古风权谋', tag: '朝堂权谋' },
             { id: 'w05', icon: '⚔️', name: '问道长生·东方修仙', tag: '修真界' },
             { id: 'w06', icon: '🍶', name: '快意恩仇·江湖武侠', tag: '武林侠客' },
@@ -5404,6 +5404,33 @@
                 color: var(--wh-ink) !important;
               }
               .st-wh-seal, .st-wh-medal { box-shadow: none; }
+
+              /* v1.9.0 罗盘：雪花世界卡，二三交替居中排 */
+              .st-wh-snow-rows { padding: 6px 2px 2px; }
+              .st-wh-snow-row { display: flex; justify-content: center; gap: 10px; margin-bottom: 24px; }
+              .st-wh-snow-row .st-wh-snow { width: 31%; }
+              .st-wh-snow-row.r2 .st-wh-snow { width: 36%; }
+              .st-wh-snow { border: 0; background: transparent; cursor: pointer; padding: 0; font-family: inherit; position: relative; aspect-ratio: 1.25; color: var(--wh-accent-lt); }
+              .st-wh-snow svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 2px color-mix(in srgb, var(--wh-accent-lt) 55%, transparent)); }
+              .st-wh-snow.off { opacity: .45; color: #C9C9C2; }
+              .st-wh-snow.off svg { filter: none; }
+              .st-wh-snow-txt { position: absolute; left: 0; right: 0; top: 67%; transform: translateY(-50%); text-align: center; }
+              .st-wh-snow-bub { display: inline-block; max-width: 98%; background: color-mix(in srgb, var(--wh-accent-lt) 16%, transparent); border-radius: 10px; padding: 1px 5px 2px; }
+              .st-wh-snow-name { display: block; font-size: 10px; font-weight: 700; color: var(--wh-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+              .st-wh-snow-tag { display: block; font-size: 9px; color: var(--wh-text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+              .st-wh-snow-hero { width: 190px; max-width: 70%; margin: 2px auto 4px; }
+              .st-wh-snow-hero .st-wh-snow { width: 100%; cursor: default; }
+              .st-wh-snow-hero .st-wh-snow-name { font-size: 11px; }
+              .st-wh-snow-hero .st-wh-snow-tag { font-size: 10px; }
+              .st-wh-cq { font-size: 12.5px; font-weight: 600; color: var(--wh-ink); margin: 14px 0 6px; }
+              .st-wh-combo { display: flex; align-items: stretch; background: var(--wh-surface); border: 1px solid var(--wh-border); border-radius: 10px; overflow: hidden; }
+              .st-wh-combo input { flex: 1 1 auto; min-width: 0; background: transparent !important; border: 0 !important; border-radius: 0 !important; outline: 0; color: var(--wh-ink); font-size: 13px; padding: 10px 12px; font-family: inherit; }
+              .st-wh-combo-arrow { flex: 0 0 40px; background: var(--wh-chip-bg); border: 0; border-left: 1px solid var(--wh-border); color: var(--wh-text2); font-size: 14px; cursor: pointer; font-family: inherit; }
+              .st-wh-copts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+              .st-wh-copt { background: var(--wh-chip-bg); border: 1px solid var(--wh-border); color: var(--wh-text); border-radius: 999px; padding: 6px 11px; font-size: 12px; cursor: pointer; font-family: inherit; text-align: left; }
+              .st-wh-copt.on { background: var(--wh-accent-deep); border-color: var(--wh-accent-deep); color: #FFFFFF; }
+              .st-wh-copt .d { display: block; font-size: 10px; opacity: .75; margin-top: 1px; }
+              .st-wh-compass-back { background: none; border: 0; color: var(--wh-text2); font-size: 12px; cursor: pointer; font-family: inherit; padding: 2px 0; }
             `;
             hostDoc.head.appendChild(style);
           }
@@ -5538,6 +5565,10 @@
             customRelation: '',
             customPlacement: '',
             customGenre: '',
+            customWorldName: '',
+            customWorld: '',
+            page: 'worlds',
+            openStep: '',
             picked: false
           };
           let selectedBagIndex = 0;
@@ -5558,7 +5589,11 @@
             return Array.isArray(b[k]) ? b[k].map(String) : [];
           }
           function isBanned(k, name) {
-            return banList(k).indexOf(String(name)) >= 0;
+            const arr = banList(k);
+            if (arr.indexOf(String(name)) >= 0) return true;
+            // 世界改过名：旧名禁选记录对新名同样生效
+            if (k === 'world' && name === '九零港风' && arr.indexOf('维港夜色·九十年代港风') >= 0) return true;
+            return false;
           }
           function banCount() {
             return BAN_GROUPS.reduce(function (n, g) { return n + banList(g.k).length; }, 0);
@@ -5566,7 +5601,8 @@
           function toggleBan(k, name) {
             if (!appState.compassBan) appState.compassBan = {};
             const arr = banList(k);
-            const i = arr.indexOf(String(name));
+            let i = arr.indexOf(String(name));
+            if (i < 0 && k === 'world' && name === '九零港风') i = arr.indexOf('维港夜色·九十年代港风');
             if (i >= 0) arr.splice(i, 1); else arr.push(String(name));
             appState.compassBan[k] = arr;
             saveState();
@@ -5695,54 +5731,7 @@
 
                       <div id="st-wh-compass-lock" class="st-wh-lock" style="display:none;"></div>
 
-                      <details class="st-wh-fold" open>
-                        <summary><span class="st-wh-fold-t">🧠 第一步：记忆继承模式</span><span class="st-wh-fold-v" id="st-wh-fold-v1">—</span></summary>
-                        <div class="st-wh-fold-body">
-                          <div class="st-wh-grid" id="st-wh-compass-modes"></div>
-                        </div>
-                      </details>
-
-                      <details class="st-wh-fold">
-                        <summary><span class="st-wh-fold-t">💞 第二步：初始宿命关系</span><span class="st-wh-fold-v" id="st-wh-fold-v2">—</span></summary>
-                        <div class="st-wh-fold-body">
-                          <div class="st-wh-hint" style="text-align:left;margin:0 0 7px;">你与对方在原剧情里是什么关系。</div>
-                          <div class="st-wh-grid" id="st-wh-compass-rels"></div>
-                          <input type="text" class="st-wh-input" id="st-wh-custom-relation" placeholder="自定义（填写后优先于上方预设）" />
-                        </div>
-                      </details>
-
-                      <details class="st-wh-fold">
-                        <summary><span class="st-wh-fold-t">🎭 第三步：落点</span><span class="st-wh-fold-v" id="st-wh-fold-v3">—</span></summary>
-                        <div class="st-wh-fold-body">
-                          <div class="st-wh-hint" style="text-align:left;margin:0 0 7px;">你在原剧情里站的位置，参照是原男女主。</div>
-                          <div class="st-wh-grid" id="st-wh-compass-placements"></div>
-                          <input type="text" class="st-wh-input" id="st-wh-custom-placement" placeholder="自定义（填写后优先于上方预设）" />
-                        </div>
-                      </details>
-
-                      <details class="st-wh-fold">
-                        <summary><span class="st-wh-fold-t">🌍 第四步：选择副本世界</span><span class="st-wh-fold-v" id="st-wh-fold-v4">—</span></summary>
-                        <div class="st-wh-fold-body">
-                          <div class="st-wh-grid" id="st-wh-compass-worlds"></div>
-                        </div>
-                      </details>
-
-                      <details class="st-wh-fold">
-                        <summary><span class="st-wh-fold-t">📖 第五步：原作类型</span><span class="st-wh-fold-v" id="st-wh-fold-v5">—</span></summary>
-                        <div class="st-wh-fold-body">
-                          <div class="st-wh-hint" style="text-align:left;margin:0 0 7px;">这个副本的原世界本身是哪种文，决定腔调与关系底色，不决定你自己的感情走向。</div>
-                          <div class="st-wh-grid4" id="st-wh-compass-genres"></div>
-                          <input type="text" class="st-wh-input" id="st-wh-custom-genre" placeholder="自定义（填写后优先于上方预设）" />
-                        </div>
-                      </details>
-
-                      <div class="st-wh-composer" id="st-wh-compass-composer">
-                        <div><strong>✨ 自定义世界 / 同人设定（可选）：</strong>填写后优先以你的设定开局，可写题材、背景、原作名、时间线、想扮演的身份。</div>
-                        <textarea class="st-wh-textarea" id="st-wh-custom-world-input" rows="2" placeholder="例如：某部作品的同人，时间线在结局之后，我是新来的账房先生，他是被软禁的少东家……"></textarea>
-                        <textarea class="st-wh-textarea" id="st-wh-compass-preview" rows="3"></textarea>
-                        <button type="button" class="st-wh-submit-btn" id="st-wh-compass-send">立即开启新世界（直接发送并触发剧情）</button>
-                      </div>
-
+                      <div id="st-wh-compass-body"></div>
                     </div>
 
                     <!-- 委托 -->
@@ -6184,29 +6173,254 @@
             else if (moved) showToast('名册变动：' + moved);
           }
 
+          function compassVals() {
+            return {
+              relation: (selectedCompass.customRelation || '').trim() || selectedCompass.relation,
+              placement: (selectedCompass.customPlacement || '').trim() || selectedCompass.placement,
+              genre: (selectedCompass.customGenre || '').trim() || selectedCompass.genre,
+              custom: (selectedCompass.customWorld || '').trim(),
+              customName: (selectedCompass.customWorldName || '').trim()
+            };
+          }
+
           function updateCompassPreview() {
             const previewEl = hostDoc.getElementById('st-wh-compass-preview');
-            const customInput = hostDoc.getElementById('st-wh-custom-world-input');
-            const relInput = hostDoc.getElementById('st-wh-custom-relation');
-            const placeInput = hostDoc.getElementById('st-wh-custom-placement');
-            const genreInput = hostDoc.getElementById('st-wh-custom-genre');
             if (!previewEl) return;
-            const customVal = customInput ? customInput.value.trim() : '';
-            const relVal = relInput ? relInput.value.trim() : '';
-            const placeVal = placeInput ? placeInput.value.trim() : '';
-            const genreVal = genreInput ? genreInput.value.trim() : '';
-            const relation = relVal || selectedCompass.relation;
-            const placement = placeVal || selectedCompass.placement;
-            const genre = genreVal || selectedCompass.genre;
+            const v = compassVals();
             const tail = '\n[原作类型说明]: 这一项指的是原世界那本原作的作品类型，只决定叙事腔调、桥段密度和人物关系底色，不决定玩家自己的感情走向；选了就照着那类文的味道写，不要自己加料换味';
-            let cmd = '[开启副本]\n[世界]: ' + (customVal ? '自定义世界' : selectedCompass.world) +
+            let cmd = '[开启副本]\n[世界]: ' + (v.customName || (v.custom ? '自定义世界' : selectedCompass.world)) +
               '\n[记忆模式]: ' + selectedCompass.mode +
-              '\n[宿命关系]: ' + relation +
-              '\n[落点]: ' + placement +
-              '\n[原作类型]: ' + genre;
-            if (customVal) cmd += '\n[自定义设定]: ' + customVal;
-            if (genre === '同人') cmd += '\n[同人补充]: 这本原作是同人二创，沿用已有作品的世界观、人物与关系网，不自造体系；玩家在自定义框写明了哪部作品就照那部写，没写明就挑一个气质最接近的原作来写，不要含糊其辞';
+              '\n[宿命关系]: ' + v.relation +
+              '\n[落点]: ' + v.placement +
+              '\n[原作类型]: ' + v.genre;
+            if (v.custom) cmd += '\n[自定义设定]: ' + v.custom;
+            if (v.genre === '同人') cmd += '\n[同人补充]: 这本原作是同人二创，沿用已有作品的世界观、人物与关系网，不自造体系；玩家在自定义框写明了哪部作品就照那部写，没写明就挑一个气质最接近的原作来写，不要含糊其辞';
             previewEl.value = cmd + tail;
+          }
+
+          // 罗盘雪花卡（v1.9.0）：形状本身即卡片，线条跟随主题强调色，字垫一层极浅透明气泡
+          function snowSVG() {
+            let arms = '';
+            for (let i = 0; i < 6; i++) {
+              arms += '<g transform="rotate(' + (i * 60) + ' 50 40)">' +
+                '<path d="M50 40 L50 6 M50 16 L41 7 M50 16 L59 7 M50 27 L43 19 M50 27 L57 19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></g>';
+            }
+            return '<svg viewBox="0 0 100 80" aria-hidden="true">' + arms +
+              '<circle cx="50" cy="40" r="3.2" fill="var(--wh-surface)" stroke="currentColor" stroke-width="1.4"/></svg>';
+          }
+          function snowCard(name, tag, act, off) {
+            return '<button type="button" class="st-wh-snow' + (off ? ' off' : '') + '" data-act="' + act + '" data-name="' + esc(name) + '">' +
+              snowSVG() +
+              '<span class="st-wh-snow-txt"><span class="st-wh-snow-bub">' +
+              '<span class="st-wh-snow-name">' + esc(name) + '</span>' +
+              '<span class="st-wh-snow-tag">' + esc(tag) + '</span>' +
+              '</span></span></button>';
+          }
+          function snowHero(name, tag) {
+            return '<div class="st-wh-snow-hero"><div class="st-wh-snow">' + snowSVG() +
+              '<span class="st-wh-snow-txt"><span class="st-wh-snow-bub">' +
+              '<span class="st-wh-snow-name">' + esc(name) + '</span>' +
+              '<span class="st-wh-snow-tag">' + esc(tag) + '</span>' +
+              '</span></span></div></div>';
+          }
+
+          const COMPASS_STEPS = [
+            { k: 'genre', q: '这本原作是什么类型？', list: function () { return GENRES_LIST.slice(0, Math.max(1, GENRES_LIST.length - 1)); }, ro: false },
+            { k: 'placement', q: '你落在这个世界的什么位置？', list: function () { return PLACEMENTS_LIST; }, ro: false },
+            { k: 'relation', q: '你和他原本是什么关系？', list: function () { return RELATIONS_LIST; }, ro: false },
+            { k: 'mode', q: '记忆怎么继承？', list: function () { return MODES_LIST; }, ro: true }
+          ];
+          function stepVal(k) {
+            if (k === 'genre') return selectedCompass.customGenre || selectedCompass.genre;
+            if (k === 'placement') return selectedCompass.customPlacement || selectedCompass.placement;
+            if (k === 'relation') return selectedCompass.customRelation || selectedCompass.relation;
+            return selectedCompass.mode;
+          }
+          function setStepCustom(k, val) {
+            if (k === 'genre') selectedCompass.customGenre = val;
+            else if (k === 'placement') selectedCompass.customPlacement = val;
+            else if (k === 'relation') selectedCompass.customRelation = val;
+          }
+          function setStepPreset(k, name) {
+            if (k === 'genre') { selectedCompass.genre = name; selectedCompass.customGenre = ''; }
+            else if (k === 'placement') { selectedCompass.placement = name; selectedCompass.customPlacement = ''; }
+            else if (k === 'relation') { selectedCompass.relation = name; selectedCompass.customRelation = ''; }
+            else if (k === 'mode') { selectedCompass.mode = name; }
+          }
+
+          function renderCompass() {
+            const body = hostDoc.getElementById('st-wh-compass-body');
+            if (!body) return;
+            // 正在罗盘里打字时不要整页重渲染，免得输入框失焦、字被冲掉
+            const ae = hostDoc.activeElement;
+            if (ae && body.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+            const page = selectedCompass.page || 'worlds';
+            let h = '';
+
+            if (page === 'worlds') {
+              const items = [
+                { name: '随机世界', tag: '🎲 抽一片 · 含禁选', act: 'random', off: false },
+                { name: '创建世界', tag: '＋ 自定义 / 同人', act: 'custom', off: false }
+              ].concat(WORLDS_LIST.map(function (w) {
+                return { name: w.name, tag: w.tag, act: 'world', off: isBanned('world', w.name) };
+              }));
+              h += '<div class="st-wh-snow-rows">';
+              let i = 0, two = true;
+              while (i < items.length) {
+                const n = two ? 2 : 3;
+                h += '<div class="st-wh-snow-row' + (two ? ' r2' : '') + '">' +
+                  items.slice(i, i + n).map(function (x) { return snowCard(x.name, x.tag, x.act, x.off); }).join('') + '</div>';
+                i += n; two = !two;
+              }
+              h += '</div><div class="st-wh-hint">灰色的雪花是被禁选的，随机时不会抽到；手动点还是能进。</div>';
+
+            } else if (page === 'config') {
+              const v = compassVals();
+              const wObj = WORLDS_LIST.filter(function (w) { return w.name === selectedCompass.world; })[0];
+              const heroName = v.customName || (v.custom ? '自定义世界' : selectedCompass.world);
+              const heroTag = (v.customName || v.custom) ? '自己写' : (wObj ? wObj.tag : '');
+              h += '<button type="button" class="st-wh-compass-back" data-act="back">← 换个世界</button>';
+              h += snowHero(heroName, heroTag);
+              COMPASS_STEPS.forEach(function (st) {
+                const val = stepVal(st.k);
+                h += '<div class="st-wh-cq">' + st.q + '</div>' +
+                  '<div class="st-wh-combo">' +
+                    '<input type="text" data-step="' + st.k + '" value="' + esc(val) + '"' + (st.ro ? ' readonly' : ' placeholder="也可以自己打字写…"') + ' />' +
+                    '<button type="button" class="st-wh-combo-arrow" data-act="toggle" data-k="' + st.k + '">' + (selectedCompass.openStep === st.k ? '⌃' : '⌄') + '</button>' +
+                  '</div>';
+                if (selectedCompass.openStep === st.k) {
+                  h += '<div class="st-wh-copts">' + st.list().map(function (o) {
+                    return '<button type="button" class="st-wh-copt' + (val === o.name ? ' on' : '') + '" data-act="pick" data-k="' + st.k + '" data-v="' + esc(o.name) + '">' +
+                      (o.icon ? o.icon + ' ' : '') + esc(o.name) +
+                      (o.desc ? '<span class="d">' + esc(o.desc) + '</span>' : '') + '</button>';
+                  }).join('') + '</div>';
+                }
+              });
+              if (v.customName || v.custom) {
+                h += '<div class="st-wh-cq">世界设定</div>' +
+                  '<textarea class="st-wh-textarea" id="st-wh-custom-world-input" rows="3" placeholder="题材、背景、原作名、时间线、想扮演的身份…">' + esc(selectedCompass.customWorld || '') + '</textarea>';
+              }
+              h += '<div class="st-wh-cq">开启指令预览</div>' +
+                '<textarea class="st-wh-textarea" id="st-wh-compass-preview" rows="3"></textarea>' +
+                '<button type="button" class="st-wh-submit-btn" id="st-wh-compass-send" style="width:100%;margin-top:10px;">立即开启新世界（直接发送并触发剧情）</button>';
+
+            } else if (page === 'random') {
+              const lists = {
+                world: WORLDS_LIST,
+                relation: RELATIONS_LIST,
+                placement: PLACEMENTS_LIST,
+                genre: GENRES_LIST.slice(0, Math.max(1, GENRES_LIST.length - 1))
+              };
+              h += '<button type="button" class="st-wh-compass-back" data-act="back">← 回去挑世界</button>';
+              h += '<button type="button" class="st-wh-submit-btn" data-act="roll" style="width:100%;">🎲 随机抽一片（世界和四步全随机）</button>';
+              h += '<div class="st-wh-hint" style="margin:8px 0 2px;">随机完进配置页，还能改，不会直接开启。</div>';
+              h += '<div class="st-wh-cq">🚫 随机禁选（点一下禁掉，再点放开' + (banCount() ? '，已禁 ' + banCount() + ' 项' : '') + '）</div>';
+              h += '<div class="st-wh-hint" style="margin:0 0 8px;">这份名单跟首页快捷随机共用同一份，那边也不会抽到被禁的。</div>';
+              BAN_GROUPS.forEach(function (g) {
+                h += '<div class="st-wh-av-sub">' + g.t + '</div><div class="st-wh-ban-wrap">' +
+                  (lists[g.k] || []).map(function (x) {
+                    const off = isBanned(g.k, x.name);
+                    return '<button type="button" class="st-wh-ban-chip' + (off ? ' off' : '') + '" data-act="ban" data-k="' + g.k + '" data-v="' + esc(x.name) + '">' +
+                      (x.icon ? x.icon + ' ' : '') + esc(x.name) + '</button>';
+                  }).join('') + '</div>';
+              });
+              h += '<button type="button" class="st-wh-mini-btn gray" data-act="ban-clear">全部放开</button>';
+
+            } else if (page === 'custom') {
+              h += '<button type="button" class="st-wh-compass-back" data-act="back">← 回去挑世界</button>';
+              h += '<div class="st-wh-cq" style="margin-top:6px;">世界名称</div>' +
+                '<div class="st-wh-combo"><input type="text" id="st-wh-custom-world-name" value="' + esc(selectedCompass.customWorldName || '') + '" placeholder="例如：某部作品的同人" /></div>';
+              h += '<div class="st-wh-cq">世界设定</div>' +
+                '<textarea class="st-wh-textarea" id="st-wh-custom-world-input" rows="4" placeholder="题材、背景、原作名、时间线、想扮演的身份…">' + esc(selectedCompass.customWorld || '') + '</textarea>';
+              h += '<button type="button" class="st-wh-submit-btn" data-act="custom-go" style="width:100%;margin-top:12px;">填好了，去配置四步</button>';
+            }
+
+            body.innerHTML = h;
+
+            body.querySelectorAll('[data-act]').forEach(function (el) {
+              el.onclick = function () {
+                const a = el.getAttribute('data-act');
+                if (a === 'world') {
+                  selectedCompass.world = el.getAttribute('data-name');
+                  selectedCompass.customWorldName = '';
+                  selectedCompass.customWorld = '';
+                  selectedCompass.picked = true;
+                  selectedCompass.page = 'config';
+                  selectedCompass.openStep = '';
+                } else if (a === 'random') {
+                  selectedCompass.page = 'random';
+                } else if (a === 'custom') {
+                  selectedCompass.page = 'custom';
+                } else if (a === 'back') {
+                  selectedCompass.page = 'worlds';
+                  selectedCompass.openStep = '';
+                } else if (a === 'toggle') {
+                  const k = el.getAttribute('data-k');
+                  selectedCompass.openStep = selectedCompass.openStep === k ? '' : k;
+                } else if (a === 'pick') {
+                  setStepPreset(el.getAttribute('data-k'), el.getAttribute('data-v'));
+                  selectedCompass.openStep = '';
+                } else if (a === 'ban') {
+                  toggleBan(el.getAttribute('data-k'), el.getAttribute('data-v'));
+                } else if (a === 'ban-clear') {
+                  appState.compassBan = { world: [], relation: [], placement: [], genre: [] };
+                  saveState();
+                } else if (a === 'roll') {
+                  // 跟首页快捷随机共用同一套禁选池子（appState.compassBan + pickAllowed），不要写岔
+                  const rw = pickAllowed(WORLDS_LIST, 'world');
+                  const rr = pickAllowed(RELATIONS_LIST, 'relation');
+                  const pp = pickAllowed(PLACEMENTS_LIST, 'placement');
+                  const gg = pickAllowed(GENRES_LIST.slice(0, Math.max(1, GENRES_LIST.length - 1)), 'genre');
+                  const mm = MODES_LIST[Math.floor(Math.random() * MODES_LIST.length)];
+                  selectedCompass.world = rw.name;
+                  selectedCompass.relation = rr.name;
+                  selectedCompass.placement = pp.name;
+                  selectedCompass.genre = gg.name;
+                  selectedCompass.mode = mm.name;
+                  selectedCompass.customRelation = '';
+                  selectedCompass.customPlacement = '';
+                  selectedCompass.customGenre = '';
+                  selectedCompass.customWorldName = '';
+                  selectedCompass.customWorld = '';
+                  selectedCompass.picked = true;
+                  selectedCompass.page = 'config';
+                  selectedCompass.openStep = '';
+                  showToast('🎲 已随机：' + rw.name + ' + ' + gg.name + ' + ' + pp.name + ' + ' + rr.name);
+                } else if (a === 'custom-go') {
+                  selectedCompass.picked = true;
+                  selectedCompass.page = 'config';
+                  selectedCompass.openStep = '';
+                }
+                renderAllViews();
+              };
+            });
+
+            body.querySelectorAll('input[data-step]').forEach(function (inp) {
+              inp.oninput = function () {
+                setStepCustom(inp.getAttribute('data-step'), inp.value);
+                updateCompassPreview();
+              };
+            });
+            const cwName = body.querySelector('#st-wh-custom-world-name');
+            if (cwName) cwName.oninput = function () { selectedCompass.customWorldName = cwName.value; };
+            const cw = body.querySelector('#st-wh-custom-world-input');
+            if (cw) cw.oninput = function () { selectedCompass.customWorld = cw.value; updateCompassPreview(); };
+
+            const sendBtn = body.querySelector('#st-wh-compass-send');
+            if (sendBtn) sendBtn.onclick = function () {
+              const pv = body.querySelector('#st-wh-compass-preview');
+              const cmd = pv ? pv.value.trim() : '';
+              if (!cmd) return;
+              const _mm = cmd.match(/\[世界\]\s*[:：]\s*([^\n]+)/);
+              const _dn = String(_mm ? _mm[1] : (selectedCompass.world || '新世界')).trim().slice(0, 24);
+              try {
+                generateWorldCast(String(_mm ? _mm[1] : selectedCompass.world || '新世界'), selectedCompass.genre || '', selectedCompass.customWorld || '');
+              } catch (e) {}
+              try { enterDungeon(_dn); } catch (e) {}
+              sendAndTriggerAI(cmd, true, { onSent: markBound });
+            };
+
+            updateCompassPreview();
           }
 
           // 换副本 / 结算回家 / 罗盤解锁：三种「离开这个副本」都走同一套清场，
@@ -7393,133 +7607,11 @@
             const chkChatOnly = hostDoc.getElementById('st-wh-chk-chatonly');
             if (chkChatOnly) chkChatOnly.checked = appState.ui.chatOnly !== false;
 
-            // 罗盘：折叠摘要
-            const foldV = function (id, txt) {
-              const el = hostDoc.getElementById(id);
-              if (el) el.textContent = txt || '—';
-            };
-            foldV('st-wh-fold-v1', selectedCompass.mode);
-            foldV('st-wh-fold-v2', selectedCompass.customRelation || selectedCompass.relation);
-            foldV('st-wh-fold-v3', selectedCompass.customPlacement || selectedCompass.placement);
-            foldV('st-wh-fold-v4', selectedCompass.world);
-            foldV('st-wh-fold-v5', selectedCompass.customGenre || selectedCompass.genre);
-
-            // 罗盘：模式
-            const modesBox = hostDoc.getElementById('st-wh-compass-modes');
-            if (modesBox) {
-              modesBox.innerHTML = MODES_LIST.map(function (m) {
-                return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.mode === m.name ? 'selected' : '') + '" data-mode="' + esc(m.name) + '"><strong>' + esc(m.name) + '</strong><span class="tag">' + esc(m.desc) + '</span></button>';
-              }).join('');
-              modesBox.querySelectorAll('.st-wh-item-btn').forEach(function (btn) {
-                btn.onclick = function () {
-                  selectedCompass.mode = btn.getAttribute('data-mode');
-                  renderAllViews();
-                };
-              });
-            }
-
-            // 罗盘：关系
-            const relsBox = hostDoc.getElementById('st-wh-compass-rels');
-            if (relsBox) {
-              relsBox.innerHTML = RELATIONS_LIST.map(function (r) {
-                return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.relation === r.name ? 'selected' : '') + '" data-rel="' + esc(r.name) + '"><strong>' + r.icon + ' ' + esc(r.name) + '</strong></button>';
-              }).join('');
-              relsBox.querySelectorAll('.st-wh-item-btn').forEach(function (btn) {
-                btn.onclick = function () {
-                  selectedCompass.relation = btn.getAttribute('data-rel');
-                  const relInput = hostDoc.getElementById('st-wh-custom-relation');
-                  if (relInput) relInput.value = '';
-                  renderAllViews();
-                };
-              });
-            }
-
-            // 罗盘：落点
-            const placeBox = hostDoc.getElementById('st-wh-compass-placements');
-            if (placeBox) {
-              placeBox.innerHTML = PLACEMENTS_LIST.map(function (r) {
-                return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.placement === r.name ? 'selected' : '') + '" data-place="' + esc(r.name) + '"><strong>' + r.icon + ' ' + esc(r.name) + '</strong></button>';
-              }).join('');
-              placeBox.querySelectorAll('.st-wh-item-btn').forEach(function (btn) {
-                btn.onclick = function () {
-                  selectedCompass.placement = btn.getAttribute('data-place');
-                  const pi = hostDoc.getElementById('st-wh-custom-placement');
-                  if (pi) pi.value = '';
-                  renderAllViews();
-                };
-              });
-            }
-
-            // 罗盘：世界
-            const worldsBox = hostDoc.getElementById('st-wh-compass-worlds');
-            if (worldsBox) {
-              worldsBox.innerHTML = WORLDS_LIST.map(function (w) {
-                return '<button type="button" class="st-wh-item-btn ' + (selectedCompass.world === w.name ? 'selected' : '') + '" data-world="' + esc(w.name) + '"><strong>' + w.icon + ' ' + esc(w.name) + '</strong><span class="tag">' + esc(w.tag) + '</span></button>';
-              }).join('') +
-                '<div style="display:flex;gap:8px;align-items:stretch;">' +
-                  '<button type="button" class="st-wh-item-btn" id="st-wh-compass-rand-btn" style="flex:1 1 auto;background:var(--wh-chip-bg);border-color:var(--wh-text2);"><strong>🎲 随机副本 + 随机关系</strong><span class="tag">手气不错</span></button>' +
-                  '<button type="button" class="st-wh-item-btn" id="st-wh-compass-ban-btn" style="flex:0 0 auto;width:auto;justify-content:center;background:var(--wh-chip-bg);"><strong>🚫 禁选</strong><span class="tag">' + (banCount() ? '已禁 ' + banCount() + ' 项' : '随机不抽这些') + '</span></button>' +
-                '</div>';
-
-              worldsBox.querySelectorAll('.st-wh-item-btn[data-world]').forEach(function (btn) {
-                btn.onclick = function () {
-                  selectedCompass.world = btn.getAttribute('data-world');
-                  selectedCompass.picked = true;
-                  const c = hostDoc.getElementById('st-wh-custom-world-input');
-                  if (c) c.value = '';
-                  renderAllViews();
-                };
-              });
-              const randBtn = hostDoc.getElementById('st-wh-compass-rand-btn');
-              if (randBtn) {
-                randBtn.onclick = function () {
-                  const rw = pickAllowed(WORLDS_LIST, 'world');
-                  const rr = pickAllowed(RELATIONS_LIST, 'relation');
-                  const pp = pickAllowed(PLACEMENTS_LIST, 'placement');
-                  const gg = pickAllowed(GENRES_LIST.slice(0, Math.max(1, GENRES_LIST.length - 1)), 'genre');
-                  selectedCompass.world = rw.name;
-                  selectedCompass.relation = rr.name;
-                  selectedCompass.placement = pp.name;
-                  selectedCompass.genre = gg.name;
-                  selectedCompass.customGenre = '';
-                  const gi2 = hostDoc.getElementById('st-wh-custom-genre');
-                  if (gi2) gi2.value = '';
-                  const pi2 = hostDoc.getElementById('st-wh-custom-placement');
-                  if (pi2) pi2.value = '';
-                  const c = hostDoc.getElementById('st-wh-custom-world-input');
-                  if (c) c.value = '';
-                  const rel = hostDoc.getElementById('st-wh-custom-relation');
-                  if (rel) rel.value = '';
-                  renderAllViews();
-                  showToast('🎲 已随机：' + rw.name + ' + ' + pp.name + ' + ' + rr.name + ' + ' + gg.name);
-                };
-              }
-              const banBtn = hostDoc.getElementById('st-wh-compass-ban-btn');
-              if (banBtn) banBtn.onclick = openBanPicker;
-            }
-
-            // 罗盘：原作类型（4-4-3 十一格）
-            const genresBox = hostDoc.getElementById('st-wh-compass-genres');
-            if (genresBox) {
-              const curGenre = selectedCompass.customGenre || selectedCompass.genre;
-              genresBox.innerHTML = GENRES_LIST.map(function (g) {
-                return '<button type="button" class="st-wh-gbtn' + (curGenre === g.name ? ' on' : '') + '" data-genre="' + esc(g.name) + '"><span>' + g.icon + '</span><span>' + esc(g.name) + '</span></button>';
-              }).join('');
-              genresBox.querySelectorAll('.st-wh-gbtn').forEach(function (btn) {
-                btn.onclick = function () {
-                  selectedCompass.genre = btn.getAttribute('data-genre');
-                  const gi = hostDoc.getElementById('st-wh-custom-genre');
-                  if (gi) gi.value = '';
-                  selectedCompass.customGenre = '';
-                  renderAllViews();
-                };
-              });
-            }
+            // 罗盘（v1.9.0 雪花版）：世界页 / 配置页 / 随机页 / 自定义页
+            renderCompass();
 
             // 副本未结算时锁住罗盘，防止误开新世界。
             // 锁的前提是「真的在这个副本里」：状态位说在副本，还得有进副本那一刻记下的世界名。
-            // 只有状态位就锁，就会出现「一步都没走、锁先挂上」——
-            // 玩家要的是能挑世界，不是先跟他解释为什么不用挑。
             const locked = inInstance() && !!String(zoneWorld() || '').trim();
             const lockBox = hostDoc.getElementById('st-wh-compass-lock');
             if (lockBox) {
@@ -7531,7 +7623,6 @@
                 const ub = lockBox.querySelector('#st-wh-compass-unlock');
                 if (ub) {
                   ub.onclick = function () {
-                    // 玩家说没进，那就是没进：这一步立刻生效，不再等抽取器点头。
                     leaveDungeon({ discard: true, keepSince: false });
                     appState.player.status = '原主世界·待机中';
                     saveState();
@@ -7550,10 +7641,8 @@
                 }
               }
             }
-            ['st-wh-compass-modes', 'st-wh-compass-rels', 'st-wh-compass-placements', 'st-wh-compass-worlds', 'st-wh-compass-genres', 'st-wh-custom-relation', 'st-wh-custom-placement', 'st-wh-custom-genre', 'st-wh-compass-composer'].forEach(function (id) {
-              const el = hostDoc.getElementById(id);
-              if (el) el.classList.toggle('st-wh-locked', locked);
-            });
+            const compassBodyEl = hostDoc.getElementById('st-wh-compass-body');
+            if (compassBodyEl) compassBodyEl.classList.toggle('st-wh-locked', locked);
 
             // 外观：主题
             const wrapTheme = hostDoc.getElementById('st-wh-modal-wrap');
@@ -9044,32 +9133,7 @@
               };
             }
 
-            // 罗盘：一键直发开启新世界
-            const cWorld = modal.querySelector('#st-wh-custom-world-input');
-            if (cWorld) cWorld.oninput = updateCompassPreview;
-            const cRel = modal.querySelector('#st-wh-custom-relation');
-            if (cRel) cRel.oninput = updateCompassPreview;
-            const cPlace = modal.querySelector('#st-wh-custom-placement');
-            if (cPlace) cPlace.oninput = updateCompassPreview;
-            const cGenre = modal.querySelector('#st-wh-custom-genre');
-            if (cGenre) cGenre.oninput = function () {
-              selectedCompass.customGenre = cGenre.value.trim();
-              updateCompassPreview();
-            };
-            modal.querySelector('#st-wh-compass-send').onclick = function () {
-              const cmd = modal.querySelector('#st-wh-compass-preview').value.trim();
-              const _mm = cmd.match(/\[世界\]\s*[:：]\s*([^\n]+)/);
-              const _dn = String(_mm ? _mm[1] : (selectedCompass.world || '新世界')).trim().slice(0, 24);
-              // 先把这个世界的人排好，再发正文：面板一进来就能看见「我是谁、这里都有谁」
-              try {
-                const _g = selectedCompass.genre || '';
-                const _c = (modal.querySelector('#st-wh-custom-world-input') || {}).value || '';
-                generateWorldCast(String(_mm ? _mm[1] : selectedCompass.world || '新世界'), _g, _c);
-              } catch (e) {}
-              // 玩家按下发送 = 已经决定进这个副本。副本名当场写死，后面正文再怎么叫都改不了它。
-              try { enterDungeon(_dn); } catch (e) {}
-              sendAndTriggerAI(cmd, true, { onSent: markBound });
-            };
+            // 罗盘发送按钮在 renderCompass 里动态绑定（配置页才有）
 
             // 委托与静默同步条
             modal.querySelector('#st-wh-refresh-commission').onclick = function () {
