@@ -27,7 +27,7 @@
 
           const hostWin = getHostWindow();
           const hostDoc = hostWin.document;
-          const VER = '1.8.1';
+          const VER = '1.8.2';
           const STORAGE_KEY = 'st_wh_stardew_panel_v3';
           const LEGACY_KEY = 'st_wh_stardew_panel_v2';
 
@@ -995,31 +995,66 @@
             return keep;
           }
 
+          // 注入双通道：有酒馆助手走它的 injectPrompt；没有就走酒馆原生的
+          // setExtensionPrompt。以前只有酒馆助手这一条路，没装的人面板照常显示、
+          // 原剧情也照常抽出来存着，却永远进不了主模型的上下文，还没有任何提示。
+          function injectPromptCompat(id, content, depth) {
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (th && typeof th.injectPrompt === 'function') {
+                th.injectPrompt({
+                  id: id,
+                  role: 'system',
+                  position: 'in_chat',
+                  depth: depth || 0,
+                  should_scan: false,
+                  content: content
+                });
+                return true;
+              }
+            } catch (e) {}
+            try {
+              const ctx = getSTContext();
+              if (ctx && typeof ctx.setExtensionPrompt === 'function') {
+                const types = (ctx.constants && ctx.constants.promptTypes) || ctx.extensionPromptTypes || ctx.extension_prompt_types || {};
+                const roles = (ctx.constants && ctx.constants.promptRoles) || ctx.extensionPromptRoles || ctx.extension_prompt_roles || {};
+                const inChat = typeof types.IN_CHAT === 'number' ? types.IN_CHAT : 1;
+                const system = typeof roles.SYSTEM === 'number' ? roles.SYSTEM : 0;
+                ctx.setExtensionPrompt(id, content, inChat, depth || 0, false, system);
+                return true;
+              }
+            } catch (e) {}
+            return false;
+          }
+
+          function uninjectPromptCompat(id) {
+            try {
+              const th = hostWin.TavernHelper || window.TavernHelper;
+              if (th && typeof th.uninjectPrompt === 'function') th.uninjectPrompt(id);
+            } catch (e) {}
+            try {
+              const ctx = getSTContext();
+              if (ctx && typeof ctx.setExtensionPrompt === 'function') {
+                const types = (ctx.constants && ctx.constants.promptTypes) || ctx.extensionPromptTypes || ctx.extension_prompt_types || {};
+                const roles = (ctx.constants && ctx.constants.promptRoles) || ctx.extensionPromptRoles || ctx.extension_prompt_roles || {};
+                const inChat = typeof types.IN_CHAT === 'number' ? types.IN_CHAT : 1;
+                const system = typeof roles.SYSTEM === 'number' ? roles.SYSTEM : 0;
+                ctx.setExtensionPrompt(id, '', inChat, 0, false, system);
+              }
+            } catch (e) {}
+          }
+
           function injectPendingPrompt() {
             const list = freshPending();
             if (!list.length) { uninjectPendingPrompt(); return false; }
-            try {
-              const th = hostWin.TavernHelper || window.TavernHelper;
-              if (!th || typeof th.injectPrompt !== 'function') return false;
-              th.injectPrompt({
-                id: 'wh-pending',
-                role: 'system',
-                position: 'in_chat',
-                depth: 2,
-                should_scan: false,
-                content: '【面板变动·后台事实】\n' + list.map(pendText).join('\n\n') +
-                  '\n这些是玩家在面板上已经做完的事，当成已经发生的事实吸收进剧情，按需自然带过；' +
-                  '不要求演的就当它已经过去了。不要复述方括号行，不要报星币数字，不要提到面板。'
-              });
-              return true;
-            } catch (e) { return false; }
+            return injectPromptCompat('wh-pending',
+              '【面板变动·后台事实】\n' + list.map(pendText).join('\n\n') +
+              '\n这些是玩家在面板上已经做完的事，当成已经发生的事实吸收进剧情，按需自然带过；' +
+              '不要求演的就当它已经过去了。不要复述方括号行，不要报星币数字，不要提到面板。', 2);
           }
 
           function uninjectPendingPrompt() {
-            try {
-              const th = hostWin.TavernHelper || window.TavernHelper;
-              if (th && typeof th.uninjectPrompt === 'function') th.uninjectPrompt('wh-pending');
-            } catch (e) {}
+            uninjectPromptCompat('wh-pending');
           }
 
 
@@ -1649,7 +1684,7 @@
             '"subs":[{"desc":"已接支线","status":"进行中/可交付/已完成/已过期","reward":"奖励","due":"截止，没变就原样照抄"}],' +
             '"sale":[{"name":"限时商品","price":"价格","expire":"剩余上架时间","desc":"效果"}],' +
             '"bag":["12个格子，空位写空置格"],' +
-            '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字","plot":"原剧情要点：起承转合写全，不超过220字","zones":["这个世界的 6~8 个场域名，两个到五个字的词，如书房、庭院、商会、码头、城外"]},' +
+            '"lore":{"world":"世界概述 100~140字","fault":"病灶，不超过30字","end":"该变成什么样，不超过30字","plot":"原剧情完整梗概 300~800字（只算原剧情本身，不含世界概述与人物册），用【起】【承】【转】【合】【关键节点】分段：原男女主是谁、什么关系、各自想要什么，至少两次连续推进（谁做了什么选择→后果→局势如何偏转），最大冲突与代价，原结局，伪主角的来历与破绽。只能整理正文已经交代的内容，正文只讲了三四百字且已经讲全就照实保留、不许扩写凑字数；正文还没讲全就把已讲部分写全、末尾标【未讲完】，不许编造没交代的后半段","zones":["这个世界的 6~8 个场域名，两个到五个字的词，如书房、庭院、商会、码头、城外"]},' +
             '"npcList":[{"name":"姓名","met":"1=已经照过面，0=只闻其名还没见人","tag":"伪主角/原主角/{{char}}，只能是这三个之一，分不清就留空","affinity":"好感 0~100 的整数；伪主角留空，其余人都要填","zone":"他在哪个场域，从 lore.zones 里选一个","role":"身份","state":"在场/离场/失联/死亡","location":"所在地","note":"一句话动向","persona":"脾性","want":"最想要什么","attitude":"对玩家立场","plan":"他接下来大概要干什么，从行为推得出","secret":"你察觉到、但没人说破的事，推不出就留空"}],' +
             '"sys":{"persona":"当前性格","sysLine":"001 看到这一轮最想吐槽的一句话，30字内，可以阴阳，可以空"},' +
             '"cleared":[{"world":"结算的副本名","rank":"S/A/B/C","note":"一句话结局","title":"称号"}],' +
@@ -2781,7 +2816,7 @@
               '正文里没提到的字段一律沿用上一次的值，不许自己补、不许清空；支线的 due 必须原样照抄上一次的数据，除非正文明确写了新期限。' +
               'deltas 是本轮气运回收进度的逐段增减：正好 ' + segs.length + ' 个整数，与新增正文的段数一一对应，每段只能是 -3 到 3，多数情况是 1，没有变化写 0。不要给总分，不要合并成一段。' +
               'choices 是此刻玩家真正能做的 2~3 件事，动作不超过 12 字、动宾结构，方向不超过 16 字、是钩子不是解释；凑不出就少给，别写「继续观察」「随机应变」这类空话。' +
-              'lore 是副本的底子：开场那轮写出来，之后没变就原样照抄，一个字都别改。' +
+              'lore 是副本的底子：开场几轮写出来；lore.plot 没写全之前每轮都要结合新正文补全，写全之后没变就原样照抄，一个字都别改。' +
               'userMask / charMask 只填姓名，不填身份；userMaskTitle / charMaskTitle 填身份，必须是从正文或角色卡里读到的、跨场景都成立的东西（家世、职业、位置），当场的座位与场合角色（宾客、主客、座上宾、同行者）不算身份。正文没写就留空，一个字都不许编。' +
               'npcList 只写在场或有变化的人，最多 8 个，没提到的人不要删、不要补。' +
               'npcList 里只填正文能支撑的东西：plan 是他眼下要去做的事，secret 是正文里露出苗头、还没被挑破的事；推不出来就留空，不许编幕后真相。' +
@@ -2795,7 +2830,10 @@
               'lore.world 写这个世界是什么地方、什么时代、什么规矩；lore.fault 写它正在出什么毛病；lore.end 写如果没人管会烂成什么样。' +
               '世界全貌按角色卡原设定写，正文没交代的部分以角色卡为准，两边都没有就留空，不许编。' +
               'lore.zones 是这个世界的场域清单，开场那轮给 6~8 个短名（书房、庭院、商会、码头、城外这种），之后没变就原样照抄。' +
-              'lore.plot 记的是这本原书本来该发生什么，按起、承、转、合四段写全，不超过 220 字；只在刚进这个副本的前两三轮写，写下来之后就原样照抄，一个字不许改，除非这一轮换了副本。世界不该一轮一个说法。' +
+              'lore.plot 记的是这本原书在玩家到来之前本来该发生什么，是主模型后续演绎时唯一的原剧情档案，不许写薄：300~800 字（只算原剧情本身，世界概述、病灶、走向、人物册另算，不占这 800 字），用【起】【承】【转】【合】【关键节点】分段，写清原男女主的关系与目标、至少两次连续推进、最大冲突与代价、原结局、伪主角的来历与破绽。' +
+              '800 字是上限不是指标：正文只讲了三四百字、但起承转合和原结局都讲全了，就照实保留三四百字，不许扩写凑字数、更不许为了凑满编新情节。完整与否看结构齐不齐，不看字数够不够。' +
+              '上一次的 lore.plot 如果不足 260 字、或者末尾带【未讲完】，都算没写全：这一轮必须把旧版和新增正文里新交代的原剧情合并补全，不许原样照抄旧的残缺版。' +
+              '只能整理正文已经交代过的内容，正文还没讲到的后半段不许编；还没讲全就在末尾保留【未讲完】。已经写全（260 字以上且没有【未讲完】）之后就原样照抄，一个字不许改，除非换了副本；玩家介入之后改动出的新走向更不许拿来覆盖原剧情。世界不该一轮一个说法。' +
               'npcList 只收三种人，多一个都不收：伪主角、原主角、{{char}}。' +
               'met 是「见过没有」：正文里露了面的写 1；开场那轮把这个世界里本来就有分量、这一局会反复出场的人一并列上，' +
               '正文还没让他出场的写 0，身份按原作设定填好，等他出场再把 met 改成 1。' +
@@ -2832,7 +2870,7 @@
               : callSecondaryAPI([
                 { role: 'system', content: sysFull },
                 { role: 'user', content: user }
-              ], 4000);
+              ], 5000);
             return _call.then(function (text) {
               const _raw = String(text || '');
               if (!_raw.trim()) throw new Error('EMPTY 返回为空');
@@ -3232,24 +3270,33 @@
               // 主世界不建这份档案：它问的是「这个世界哪里烂了、会烂成什么样」，
               // 这问题只对副本成立。以前在主世界也照写，于是原世界里凭空多出一份「病灶/走向」，
               // 看着就像系统把你家当成了要攻略的副本。
-              if (_inInst && o.lore && typeof o.lore === 'object' && o.lore.world && !(appState.flags && appState.flags.loreLocked)) {
+              if (_inInst && o.lore && typeof o.lore === 'object' && (o.lore.world || o.lore.plot) && !(appState.flags && appState.flags.loreLocked)) {
                 // 只有还在同一个世界里，才允许沿用上一轮的场域清单。
                 // 刚换过世界就沿用，等于把上一个世界的场域原样搬进新副本，
                 // 人就会被安排住进上一个世界的地名里。
                 // 场域清单只沿用到「同一个副本」为止。副本没换就一直沿用，换了就等新的一轮重建。
                 const _prevZones = (p.lore && Array.isArray(p.lore.zones)) ? p.lore.zones : [];
-                // 世界骨架只写一次：写下来之后就不再改，换副本才重写。
+                // 世界骨架写全之后就不再改，换副本才重写。
                 // 每轮重写等于每轮把世界重新概括一遍，几十轮下来就不是同一个地方了。
+                // 但原剧情常常是开场跨几轮才讲完的：第一版残缺就锁死，后面讲全了也补不进来，
+                // 主模型手里就永远只有半截梗概。所以没写全之前允许补，写全了才锁。
                 const _oldLore = (p.lore && typeof p.lore === 'object') ? p.lore : {};
-                const _keepLore = function (k) {
-                  const _old = String(_oldLore[k] || '').trim();
-                  return _old || String(o.lore[k] || '').trim();
+                const _pickPlot = function () {
+                  const _old = String(_oldLore.plot || '').trim().slice(0, 1600);
+                  const _new = String(o.lore.plot || '').trim().slice(0, 1600);
+                  if (!_old) return _new;
+                  if (!_new) return _old;
+                  const _oldDone = _old.length >= 260 && _old.indexOf('【未讲完】') < 0;
+                  if (_oldDone) return _old;
+                  const _newDone = _new.indexOf('【未讲完】') < 0;
+                  if (_newDone && _new.length >= Math.min(_old.length, 260)) return _new;
+                  return _new.length > _old.length ? _new : _old;
                 };
                 p.lore = {
-                  world: String(o.lore.world || '').trim(),
-                  fault: String(o.lore.fault || '').trim(),
-                  end: String(o.lore.end || '').trim(),
-                  plot: _keepLore('plot'),
+                  world: String(o.lore.world || '').trim() || String(_oldLore.world || '').trim(),
+                  fault: String(o.lore.fault || '').trim() || String(_oldLore.fault || '').trim(),
+                  end: String(o.lore.end || '').trim() || String(_oldLore.end || '').trim(),
+                  plot: _pickPlot(),
                   zones: (Array.isArray(o.lore.zones) && o.lore.zones.length)
                     ? o.lore.zones.map(function (z) { return String(z || '').trim(); }).filter(Boolean).slice(0, 10)
                     : _prevZones
@@ -3722,19 +3769,8 @@
 
           function injectQuestRisk(tag, risk) {
             if (!tag || !risk) return false;
-            try {
-              const th = hostWin.TavernHelper || window.TavernHelper;
-              if (!th || typeof th.injectPrompt !== 'function') return false;
-              th.injectPrompt({
-                id: 'wh-risk-' + tag,
-                role: 'system',
-                position: 'in_chat',
-                depth: 0,
-                should_scan: false,
-                content: '【委托风险·内部信息，不得向玩家透露】本次支线的真实风险等级为「' + risk + '」。请据此安排后续遭遇与代价：无事＝多半虚惊一场，顺利推进；小险＝有波折，可能要付出金钱、人情或一点伤；大凶＝极度凶险，随时可能重伤、失去重要之物、暴露身份甚至濒死。风险要自己从剧情里长出来。'
-              });
-              return true;
-            } catch (e) { return false; }
+            return injectPromptCompat('wh-risk-' + tag,
+              '【委托风险·内部信息，不得向玩家透露】本次支线的真实风险等级为「' + risk + '」。请据此安排后续遭遇与代价：无事＝多半虚惊一场，顺利推进；小险＝有波折，可能要付出金钱、人情或一点伤；大凶＝极度凶险，随时可能重伤、失去重要之物、暴露身份甚至濒死。风险要自己从剧情里长出来。', 0);
           }
 
           function injectLore() {
@@ -3747,9 +3783,7 @@
               });
               // 以前靠 lore.world 判断「有没有东西可注入」，现在世界概述不再进注入了，
               // 改成只要人在副本里就得注入（副本名、身份都在这里）。
-              if (!String(zoneWorld() || '').trim() && !people.length) return false;
-              const th = hostWin.TavernHelper || window.TavernHelper;
-              if (!th || typeof th.injectPrompt !== 'function') return false;
+              if (!String(zoneWorld() || '').trim() && !people.length && !lore.plot && !lore.world) return false;
               let txt = '【本副本恒定设定·每轮照此演绎，不得改动】\n';
               // 这几样只存在面板里，正文和世界书里都没有。前楼被隐藏之后主模型手里就只剩这一份，
               // 所以「哪个副本、什么模式、跟谁什么关系、双方在这个世界叫什么」必须写死在这里。
@@ -3801,7 +3835,15 @@
               if (lore.world) txt += '世界：' + lore.world + '\n';
               if (lore.fault) txt += '病灶：' + lore.fault + '\n';
               if (lore.end) txt += '走向：' + lore.end + '\n';
-              if (lore.plot) txt += '原剧情：' + lore.plot + '\n';
+              if (lore.plot) {
+                const _plotRaw = String(lore.plot);
+                const _plotUnfinished = _plotRaw.indexOf('【未讲完】') >= 0;
+                txt += '\n【原剧情完整梗概·玩家到来之前原本会发生的故事】\n' +
+                  _plotRaw.replace(/【未讲完】/g, '').trim() + '\n' +
+                  '【原剧情使用方式】上面的关键节点仍有重量，还没发生的要提前埋线、让原主角按自己的目标推进，不要一次性剧透给角色；' +
+                  '玩家已经改动的部分以正文既成事实为准，不要为了凑原结局把已经改掉的事硬掰回去。' +
+                  (_plotUnfinished ? '这份档案尚未讲完，后续正文交代了新的原剧情时要接着往下讲全。' : '') + '\n';
+              }
               if (Array.isArray(lore.zones) && lore.zones.length) {
                 txt += '场域：' + lore.zones.join('、') + '\n';
                 txt += '边界：这个世界的人和地就在上面这些里面。别处的人、别处的地名、别处的住处不许搬进来，这个世界的人也不住别处。\n';
@@ -3818,41 +3860,19 @@
               };
               if (people.length) txt += '\n【已遇上的人】\n' + people.slice(0, 8).map(_line).join('\n') + '\n';
 
-              th.injectPrompt({
-                id: 'wh-lore',
-                role: 'system',
-                position: 'in_chat',
-                depth: 0,
-                should_scan: false,
-                content: txt
-              });
-              return true;
+              return injectPromptCompat('wh-lore', txt, 0);
             } catch (e) { return false; }
           }
 
           function uninjectLore() {
-            try {
-              const th = hostWin.TavernHelper || window.TavernHelper;
-              if (th && typeof th.uninjectPrompt === 'function') th.uninjectPrompt('wh-lore');
-            } catch (e) {}
+            uninjectPromptCompat('wh-lore');
           }
           // 注入的唯一开关：在副本里才注入，回主世界立刻收回，别把上个副本的设定带回家
           // 001 的口吻是玩家在面板上选的，主模型看不到面板，必须单独告诉它一句
           function injectPersona() {
-            try {
-              const th = hostWin.TavernHelper || window.TavernHelper;
-              if (!th || typeof th.injectPrompt !== 'function') return false;
-              const persona = String((appState.player.sys && appState.player.sys.persona) || '毒舌');
-              th.injectPrompt({
-                id: 'wh-persona',
-                role: 'system',
-                position: 'in_chat',
-                depth: 1,
-                should_scan: false,
-                content: '001 当前口吻：「' + persona + '」。系统说话照这个口吻，其余一切照旧。'
-              });
-              return true;
-            } catch (e) { return false; }
+            const persona = String((appState.player.sys && appState.player.sys.persona) || '毒舌');
+            return injectPromptCompat('wh-persona',
+              '001 当前口吻：「' + persona + '」。系统说话照这个口吻，其余一切照旧。', 1);
           }
 
           function syncLoreInjection() {
@@ -3865,10 +3885,7 @@
 
           function uninjectQuestRisk(tag) {
             if (!tag) return;
-            try {
-              const th = hostWin.TavernHelper || window.TavernHelper;
-              if (th && typeof th.uninjectPrompt === 'function') th.uninjectPrompt('wh-risk-' + tag);
-            } catch (e) {}
+            uninjectPromptCompat('wh-risk-' + tag);
           }
 
           function acceptCommission(idx) {
@@ -5834,11 +5851,14 @@
                             <div class="st-wh-lore-world" id="st-wh-lore-world">—</div>
                             <div class="st-wh-cast-line"><b>病灶</b><span id="st-wh-lore-fault">—</span></div>
                             <div class="st-wh-cast-line"><b>走向</b><span id="st-wh-lore-end">—</span></div>
+                            <div class="st-wh-cast-line"><b>原剧情</b></div>
+                            <div class="st-wh-lore-world" id="st-wh-lore-plot" style="white-space:pre-wrap;">—</div>
                             <div id="st-wh-lore-editbox" style="display:none;">
                               <div class="st-wh-hint" style="text-align:left;margin:6px 0;">改完会锁定，之后模型给的世界档案不再覆盖，直到你点「恢复自动」。</div>
                               <textarea class="st-wh-textarea" id="st-wh-lore-e-world" rows="4" placeholder="世界概述"></textarea>
                               <textarea class="st-wh-textarea" id="st-wh-lore-e-fault" rows="2" placeholder="病灶"></textarea>
                               <textarea class="st-wh-textarea" id="st-wh-lore-e-end" rows="2" placeholder="走向"></textarea>
+                              <textarea class="st-wh-textarea" id="st-wh-lore-e-plot" rows="10" placeholder="原剧情完整梗概（300~800字，只算原剧情本身，起承转合与关键节点）"></textarea>
                               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                                 <button type="button" class="st-wh-submit-btn" id="st-wh-lore-save" style="flex:1;">保存并锁定</button>
                                 <button type="button" class="st-wh-back-btn" id="st-wh-lore-unlock">恢复自动</button>
@@ -7684,7 +7704,7 @@
               const _cnt0 = hostDoc.getElementById('st-wh-npc-count');
               if (_cnt0 && !_radarOn) _cnt0.textContent = '主世界 · 雷达休眠';
               if (!_radarOn) {
-                ['st-wh-lore-world', 'st-wh-lore-fault', 'st-wh-lore-end', 'st-wh-lore-brief'].forEach(function (id) {
+                ['st-wh-lore-world', 'st-wh-lore-fault', 'st-wh-lore-end', 'st-wh-lore-plot', 'st-wh-lore-brief'].forEach(function (id) {
                   const el = hostDoc.getElementById(id);
                   if (el) el.textContent = '—';
                 });
@@ -7706,6 +7726,7 @@
             setLore('st-wh-lore-world', _loreOn ? (lore.world || '还没有世界档案。进副本后由 001 交代。') : '—');
             setLore('st-wh-lore-fault', _loreOn ? lore.fault : '');
             setLore('st-wh-lore-end', _loreOn ? lore.end : '');
+            setLore('st-wh-lore-plot', _loreOn ? (lore.plot || '还没有原剧情档案。进副本后由 001 交代，副 API 抽取后会出现在这里。') : '');
             const loreBrief = hostDoc.getElementById('st-wh-lore-brief');
             if (loreBrief) {
               const w = (_loreOn ? String(lore.world || '') : '').replace(/\s+/g, '');
@@ -8930,6 +8951,7 @@
                 box.querySelector('#st-wh-lore-e-world').value = lo.world || '';
                 box.querySelector('#st-wh-lore-e-fault').value = lo.fault || '';
                 box.querySelector('#st-wh-lore-e-end').value = lo.end || '';
+                box.querySelector('#st-wh-lore-e-plot').value = lo.plot || '';
               };
               editBtn.onclick = function () {
                 if (box.style.display === 'none') { fill(); box.style.display = 'block'; }
@@ -8939,7 +8961,8 @@
                 appState.player.lore = Object.assign({}, appState.player.lore || {}, {
                   world: box.querySelector('#st-wh-lore-e-world').value.trim(),
                   fault: box.querySelector('#st-wh-lore-e-fault').value.trim(),
-                  end: box.querySelector('#st-wh-lore-e-end').value.trim()
+                  end: box.querySelector('#st-wh-lore-e-end').value.trim(),
+                  plot: box.querySelector('#st-wh-lore-e-plot').value.trim().slice(0, 1600)
                 });
                 if (!appState.flags) appState.flags = {};
                 appState.flags.loreLocked = true;
